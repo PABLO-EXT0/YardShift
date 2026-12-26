@@ -200,11 +200,17 @@ export class CanyonScene {
     ctx.fillStyle = '#56425f';
     ctx.fillRect(0, 155, vw + 4, 2);
 
-    const dashSpan = Math.max(1250, vw + 160);
+    // Tile by viewport width so the road never runs out on wide displays.
     ctx.fillStyle = '#997982';
-    for (let i = 0; i < 18; i++) {
-      const dx = (((i * 86 - t * 110) % dashSpan) + dashSpan) % dashSpan - 80;
-      ctx.fillRect(dx, 182, 45, 3);
+    for (let x = -((t * 156) % 86); x < vw; x += 86) {
+      ctx.fillRect(x, 182, 45, 3);
+    }
+    // Near reflectors move faster than the lane paint.
+    for (let x = -((t * 236 + off + 178) % 178); x < vw; x += 178) {
+      ctx.fillStyle = '#59415e';
+      ctx.fillRect(x, 191, 26, 5);
+      ctx.fillStyle = '#ffae60';
+      ctx.fillRect(x + 2, 191, 8, 3);
     }
 
     // 7. Driving YARD truck (subtle bob + headlight beam + spinning wheel spokes)

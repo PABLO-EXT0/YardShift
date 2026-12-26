@@ -1633,21 +1633,18 @@ input[type="checkbox"]:disabled {
 .reduce-motion *,
 .reduce-motion *::before,
 .reduce-motion *::after {
+  animation-delay: 0ms !important;
   animation-duration: 0.01ms !important;
   animation-iteration-count: 1 !important;
   transition-duration: 0.01ms !important;
   scroll-behavior: auto !important;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
-  }
+/* The store initializes .reduce-motion from the OS unless explicitly
+   overridden in Rules. Keep CSS and the two canvas loops in sync. */
+.board-row.is-drop-target .truck-pill {
+  transform: translateY(-2px) scale(1.05);
+  box-shadow: 0 4px 16px rgba(255, 180, 56, .26);
 }
 
 /* ── Responsive tablet & medium desktop (861px–1180px) ────────────────────── */

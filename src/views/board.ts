@@ -149,8 +149,10 @@ export function renderBoardView(container: HTMLElement, fx: FxOverlay): void {
   }
 
   if (isEmptyYard(snap)) {
+    if (container.querySelector('#welcome-road')) return;
     destroyBoardView();
     renderOnboarding(container);
+    attachRoad(container.querySelector('#welcome-road'));
     return;
   }
 
@@ -159,6 +161,16 @@ export function renderBoardView(container: HTMLElement, fx: FxOverlay): void {
     shell = mountBoardShell(container, fx);
   }
   updateBoardView(shell);
+}
+
+function attachRoad(canvas: HTMLCanvasElement | null): void {
+  if (canvas) {
+    try {
+      canyonScene = new CanyonScene(canvas, { reducedMotion: state.reduceMotion });
+    } catch {
+      // Ignore in headless test environments without 2D canvas
+    }
+  }
 }
 
 function mountBoardShell(container: HTMLElement, fx: FxOverlay): HTMLElement {
@@ -324,14 +336,7 @@ function mountBoardShell(container: HTMLElement, fx: FxOverlay): HTMLElement {
   const shell = container.querySelector('[data-board-shell="1"]') as HTMLElement;
 
   const canvas = shell.querySelector('#board-canyon-canvas') as HTMLCanvasElement | null;
-  if (canvas) {
-    try {
-      canyonScene = new CanyonScene(canvas, { reducedMotion: state.reduceMotion });
-    } catch {
-      // Ignore in headless test environments without 2D canvas
-    }
-  }
-
+  attachRoad(canvas);
   bindShell(shell, fx);
   return shell;
 }
@@ -853,16 +858,22 @@ function setupDragAndDrop(container: HTMLElement, fx: FxOverlay): void {
     }
     const rect = boardList.getBoundingClientRect();
     const y = drag.lastClientY;
-    const edge = 60;
+    if (drag.lastClientX < rect.left || drag.lastClientX > rect.right) {
+      stopAutoScroll();
+      return;
+    }
+    const top = Math.max(0, rect.top);
+    const bottom = Math.min(window.innerHeight, rect.bottom);
+    const edge = Math.min(60, (bottom - top) / 3);
     let delta = 0;
     let dir: 'up' | 'down' | null = null;
 
-    if (y >= rect.top && y < rect.top + edge && boardList.scrollTop > 0) {
+    if (y >= top && y < top + edge && boardList.scrollTop > 0) {
       delta = -8;
       dir = 'up';
     } else if (
-      y <= rect.bottom &&
-      y > rect.bottom - edge &&
+      y <= bottom &&
+      y > bottom - edge &&
       boardList.scrollTop + boardList.clientHeight < boardList.scrollHeight
     ) {
       delta = 8;
@@ -873,9 +884,9 @@ function setupDragAndDrop(container: HTMLElement, fx: FxOverlay): void {
       boardList.scrollTop += delta;
       fx.setEdgeScrollBadge(dir, {
         left: rect.left,
-        top: rect.top,
+        top,
         width: rect.width,
-        height: rect.height,
+        height: bottom - top,
       });
       drag.autoScrollRaf = requestAnimationFrame(updateEdgeScroll);
     } else {
@@ -910,28 +921,34 @@ function setupDragAndDrop(container: HTMLElement, fx: FxOverlay): void {
 
     if (!drag.started) return;
 
-    const elUnder = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
+    refreshTarget();
+    if (drag.autoScrollRaf === null) updateEdgeScroll();
+  };
+
+  // Wheel and edge scrolling can move a different row under a still pointer.
+  const refreshTarget = (): void => {
+    if (!drag?.started) return;
+    const { lastClientX: clientX, lastClientY: clientY } = drag;
+    const elUnder = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
     const rowEl = elUnder?.closest('.board-row') as HTMLElement | null;
     const targetIdx = rowEl ? Number(rowEl.dataset.rowIndex) : null;
 
     if (drag.sourceType === 'reorder') {
       clearReorderMarks();
       drag.reorderTo = null;
-      let valid = true;
+      let valid = false;
       if (rowEl && targetIdx !== null && drag.sourceRow !== undefined) {
         const r = rowEl.getBoundingClientRect();
-        const before = e.clientY < r.top + r.height / 2;
+        const before = clientY < r.top + r.height / 2;
         const insertAt = before ? targetIdx : targetIdx + 1;
         const to = insertAt > drag.sourceRow ? insertAt - 1 : insertAt;
         if (to !== drag.sourceRow) {
           rowEl.classList.add(before ? 'is-reorder-before' : 'is-reorder-after');
           drag.reorderTo = to;
-        } else {
-          valid = false;
+          valid = true;
         }
       }
-      fx.setDragPill({ x: e.clientX, y: e.clientY, label: drag.label, valid });
-      if (drag.autoScrollRaf === null) updateEdgeScroll();
+      fx.setDragPill({ x: clientX, y: clientY, label: drag.label, valid });
       return;
     }
 
@@ -947,23 +964,23 @@ function setupDragAndDrop(container: HTMLElement, fx: FxOverlay): void {
     }
 
     fx.setDragPill({
-      x: e.clientX,
-      y: e.clientY,
+      x: clientX,
+      y: clientY,
       label: drag.label,
-      valid: targetIdx === null || isValid,
+      valid: isValid,
     });
-
-    if (drag.autoScrollRaf === null) {
-      updateEdgeScroll();
-    }
   };
+
+  window.addEventListener('scroll', refreshTarget, true);
 
   const onPointerUp = (e: PointerEvent): void => {
     if (!drag || e.pointerId !== drag.pointerId) return;
+    drag.lastClientX = e.clientX;
+    drag.lastClientY = e.clientY;
+    if (e.type === 'pointerup') refreshTarget();
     const finished = drag;
-    drag = null;
-
     stopAutoScroll();
+    drag = null;
     clearHover();
     clearReorderMarks();
     fx.setDragPill(null);
@@ -979,6 +996,7 @@ function setupDragAndDrop(container: HTMLElement, fx: FxOverlay): void {
     window.removeEventListener('pointerup', onPointerUp);
     window.removeEventListener('pointercancel', onPointerUp);
 
+    if (e.type === 'pointercancel') return;
     if (!finished.started) {
       if (finished.sourceType === 'row' && typeof finished.sourceRow === 'number' && !finished.truckId) {
         openRowComposerModal({ mode: 'edit', rowIndex: finished.sourceRow });
@@ -1012,7 +1030,8 @@ function setupDragAndDrop(container: HTMLElement, fx: FxOverlay): void {
       (finished.sourceType === 'spare' || finished.hoveredRow !== finished.sourceRow)
     ) {
       const targetIdx = finished.hoveredRow;
-      fx.spawnSparks(e.clientX, e.clientY, 16);
+      const displaced = state.snapshot?.rows[targetIdx]?.truck;
+      const dropDate = state.date;
       void (async () => {
         const res =
           finished.sourceType === 'spare'
@@ -1020,6 +1039,28 @@ function setupDragAndDrop(container: HTMLElement, fx: FxOverlay): void {
             : await doSwapOrReplace(targetIdx, { sourceRow: finished.sourceRow });
 
         if (res) {
+          if (container.isConnected && state.date === dropDate && !state.reduceMotion) {
+            fx.spawnSparks(e.clientX, e.clientY, 16);
+            const destination = finished.sourceType === 'spare'
+              ? Array.from(container.querySelectorAll<HTMLElement>('[data-drag-spare]'))
+                  .find(card => card.dataset.dragSpare === displaced)
+              : container.querySelector<HTMLElement>(`[data-drag-row="${finished.sourceRow}"]`);
+            if (destination && displaced && displaced !== finished.truckId) {
+              const bounds = destination.getBoundingClientRect();
+              const clip = destination.closest('#board-list, #spare-rack')!.getBoundingClientRect();
+              const landing = {
+                x: bounds.left + bounds.width / 2,
+                y: Math.min(innerHeight - 16, clip.bottom - 16,
+                  Math.max(16, clip.top + 16, bounds.top + bounds.height / 2)),
+              };
+              fx.launchReturnFlight({ x: e.clientX, y: e.clientY }, landing, displaced);
+              destination.animate?.([
+                { transform: 'scale(1)' },
+                { transform: 'scale(1.07) rotate(-2deg)', offset: 0.4 },
+                { transform: 'scale(1)' },
+              ], { delay: 480, duration: 300, easing: 'ease-out' });
+            }
+          }
           const rowIssues = res.issues[targetIdx] ?? [];
           const err = rowIssues.find((i) => i.severity === 'Error');
           if (err && state.snapshot?.rows[targetIdx] && !state.snapshot.rows[targetIdx].exception_stamp) {
@@ -1126,7 +1167,9 @@ function setupDragAndDrop(container: HTMLElement, fx: FxOverlay): void {
   });
 
   dragCleanup = () => {
+    window.removeEventListener('scroll', refreshTarget, true);
     stopAutoScroll();
+    drag = null;
     fx.setDragPill(null);
     document.body.style.userSelect = '';
     window.removeEventListener('pointermove', onPointerMove);
