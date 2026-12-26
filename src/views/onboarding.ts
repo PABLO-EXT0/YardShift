@@ -1,4 +1,4 @@
-// Empty-state onboarding view ("Set up your yard in 60 seconds").
+// Empty-state onboarding view ("Set up your yard").
 
 import { isTauriRuntime } from '../api';
 import { openBulkPasteTrucksModal, openTruckModal } from '../components/modals';
@@ -10,11 +10,14 @@ export function renderOnboarding(container: HTMLElement): void {
 
   container.innerHTML = `
     <section class="panel" style="max-width:780px;margin:24px auto;">
-      <div class="empty-state" style="padding:40px 28px;">
+      <div class="canyon-hero" aria-hidden="true" style="height:clamp(120px,20vh,188px)">
+        <canvas id="welcome-road" class="canyon-canvas"></canvas>
+      </div>
+      <div class="empty-state" style="padding:20px 28px;">
         <div class="empty-icon" style="width:52px;height:52px;color:var(--accent);">
           ${icon('logo', 28)}
         </div>
-        <h1 class="empty-title" style="font-size:22px;letter-spacing:-0.02em;">Set up your yard in 60 seconds</h1>
+        <h1 class="empty-title" style="font-size:22px;letter-spacing:-0.02em;">Set up your yard</h1>
         <p class="empty-desc" style="max-width:460px;">
           YardShift starts completely empty and stores your fleet locally. Add your trucks, paste a schedule, or import an existing v0.5 backup.
         </p>

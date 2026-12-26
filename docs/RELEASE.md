@@ -164,3 +164,15 @@ through **Review deployments**.
 - **Installed copies** check the signature and the signed version of what they
   download, so a swapped file is refused. Anything downloaded by hand (every
   first install, and the `.deb`) is not checked for you.
+
+### Overpass motion smoke test
+
+After `npm run build`, install Python Playwright and its Chromium in a test
+environment, then run `python tests/motion_smoke.py`. This opens the production
+frontend with an empty browser store and opts into the fictional browser fixture.
+It checks moving scenery, reduced motion, cancelled drags, return flights,
+spare replacement and stationary edge scrolling. It never opens a native store.
+
+For the Linux artifact, use an isolated test profile. Check the road moves on
+first launch, move the pointer between the edges to check depth, then toggle
+Reduce motion in Rules. Verify that swaps still work with motion disabled.
