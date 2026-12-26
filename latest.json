@@ -1,20 +1,20 @@
 {
-  "version": "0.1.1",
-  "notes": "- Overpass motion on first launch, animated swaps and accurate scroll-to-drop (#1) (c396dbc)\n- feat: fix row-click refresh, native clipboard plugin, row reordering, and v0.1.1 motion (db21f4b)\n- fix: use valid Tauri bundle category (Utility) (76a75d9)\n- feat: initial YardShift v0.1.0 cross-platform app, encrypted sync, and gated release feed (4ed313c)",
-  "pub_date": "2026-12-26T19:20:22Z",
+  "version": "0.1.2",
+  "notes": "- v0.1.2: fix clipboard crash, Android insets/updater, Sync QR, Fleet sort, Rules copy (9edf500)\n- Overpass motion on first launch, animated swaps and accurate scroll-to-drop (#1) (c396dbc)\n- feat: fix row-click refresh, native clipboard plugin, row reordering, and v0.1.1 motion (db21f4b)\n- fix: use valid Tauri bundle category (Utility) (76a75d9)\n- feat: initial YardShift v0.1.0 cross-platform app, encrypted sync, and gated release feed (4ed313c)",
+  "pub_date": "2026-12-26T21:23:06Z",
   "platforms": {
     "linux-x86_64": {
-      "url": "https://github.com/PABLO-EXT0/YardShift/releases/download/yardshift-v0.1.1/YardShift_0.1.1_amd64.AppImage",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSSGNYeUVsYVlQSzEveXZSZGFMZUFYR2NHM2Urc2dPMnN2UDY2TVhPN0gyVTVYdmJTUFlrKzNpMnVjRHhQOWRaa21QbXRWYUVMUysxT2pDQklQRkdmTnNnSUxvUCtBN1FrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MzEyODIxCWZpbGU6WWFyZFNoaWZ0XzAuMS4xX2FtZDY0LkFwcEltYWdlCXZlcnNpb246MC4xLjEKd0xkZmp3cGZMUHVkOUd3bU1nblliTGN0R1VCRGptNWNkNDNSVExoOGMxcWJ6U0Z5K29lRWJHMkFFV1F0K2tGalJiSERvY0psU3JyTUdscStveU1XQnc9PQo="
+      "url": "https://github.com/PABLO-EXT0/YardShift/releases/download/yardshift-v0.1.2/YardShift_0.1.2_amd64.AppImage",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSSGNYeUVsYVlQSzI1TjVEUXFwcW5SZ3VES3pOaHVVYnNSVlphaVNOaWUyck0vQTBTbEUwT1BiQnJ2bSs5dGJrVkt3cEI2N3orV2ttZ3luMnNzT2orSE1yM0VSdXArZXd3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MzIwMTg1CWZpbGU6WWFyZFNoaWZ0XzAuMS4yX2FtZDY0LkFwcEltYWdlCXZlcnNpb246MC4xLjIKOTRnbzN0ME1mVVVJVnRvaXF3NUNxbzVFblY0VnVPZk9IRnhMTGtheWpiNkcxek9VNFpZTG5xMXJlQ3NxYlVKT0dRZmU5eW5oWU01NlhuM3RrK2FHQkE9PQo="
     },
     "windows-x86_64": {
-      "url": "https://github.com/PABLO-EXT0/YardShift/releases/download/yardshift-v0.1.1/YardShift_0.1.1_x64-setup.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSSGNYeUVsYVlQSzlldGFUb1FiQzRkWm9sNHdKVDBuMmVDOVNrelRJSFFqM3VWeThYRW5CT1dBM0NEa0I2dzZoaENzb09Qd3BQbWNsaHIrbEs2bDdpS0pEMnNRa0VIR1FjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MzEyODIyCWZpbGU6WWFyZFNoaWZ0XzAuMS4xX3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjEuMQpnVTJZanFtUFp2UnVnczNTYno4WWhNdWxiZlRZOE16MlVpdGxnKzVkSENMN2pNd3JtYWlraUhHa1VHdE5wM1kzOUdzVTUwdEhEYWRYcHVnNlJLRHdCQT09Cg=="
+      "url": "https://github.com/PABLO-EXT0/YardShift/releases/download/yardshift-v0.1.2/YardShift_0.1.2_x64-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSSGNYeUVsYVlQSzk2M3Ywbml6bGZSVHJaaGxKRlY1S21udjREVTNCenZGT0RxVTdoRmpNY3pNVStFNkt6WnlsUjEzK0gyVnRHVjZ0ZzkrWVJSZzBoSEM1Z1Jra2krekFvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MzIwMTg2CWZpbGU6WWFyZFNoaWZ0XzAuMS4yX3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjEuMgpJYVVFYW5SZEVjdXhBd1Ywemwza254em4yR0pCMk8rVGpRdzFCVzZnMnoxdFpMSEVCQ1hHdzBaeE81VFRyaEJDRkM1dldsd3dZOUNLOHlNT1RWalFBdz09Cg=="
     },
     "android-aarch64": {
-      "url": "https://github.com/PABLO-EXT0/YardShift/releases/download/yardshift-v0.1.1/YardShift-0.1.1-android-arm64.apk",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSSGNYeUVsYVlQSzQ2Qy9CdkRrYm1tWWJNUHNtMjZTVVlCWGNrNm5mb2o2OXJzUE4yMEJ2Z0VHZGtGdDNJaHBDaTVwUVdVNVhKT3UrVlhPaE04WncxeG9FUm9JOVFoZ2djPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MzEyODIyCWZpbGU6WWFyZFNoaWZ0LTAuMS4xLWFuZHJvaWQtYXJtNjQuYXBrCXZlcnNpb246MC4xLjEKMk5uRkVZRXhsYUN4eFlCekN1QkhSdm9yWTFGSXNjL3NVaU1pUFZLRzdQZUtPQnJCdjNObDRXaW5kbTdIQ1VOeEFyWXV4c0pWUElnbU9ZUEwxaWwvQkE9PQo=",
-      "sha256": "d3ecef67b7198d11bd2aacbc5225ba0ffe709f7c8c24cb248dddab41833b66d9"
+      "url": "https://github.com/PABLO-EXT0/YardShift/releases/download/yardshift-v0.1.2/YardShift-0.1.2-android-arm64.apk",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSSGNYeUVsYVlQSy9zTHhoMUw3ekhPcTRWV0NNYTk0WmxGOEo4WXVmRDZTSUxaN280UlptT1NBakZsYWJPY1BMYVdoVDNHM3I2eFlkNFliQVIwSXY3OEttMWJ6WEVXaWdjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MzIwMTg2CWZpbGU6WWFyZFNoaWZ0LTAuMS4yLWFuZHJvaWQtYXJtNjQuYXBrCXZlcnNpb246MC4xLjIKWUtiNkdWbGZBS29ncU50Q0RDb1hEQjZnYUxmNmpjdkZJNy9iTFV1RmpYRWVRcGkvcWlCZDBJMEw1Q0psN0VTQjVEWHkrbW1HSWhudW1VUWlKVlQrQlE9PQo=",
+      "sha256": "98d79f382b285ba8171a46acff61caa9ac6c2fccbcea6a6a5747813a5a15e72e"
     }
   }
 }
