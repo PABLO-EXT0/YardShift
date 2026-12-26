@@ -11,6 +11,7 @@ import {
   doImportIssues,
   doPairDevice,
   doPasteSheet,
+  doReorderRow,
   doSwapOrReplace,
   doUpdateRow,
   doUpsertTruck,
@@ -788,6 +789,8 @@ export function openQuickReplaceMenu(x: number, y: number, rowIndex: number): vo
     <div class="menu-popover" style="top:${top}px;left:${left}px;width:${menuW}px;" role="menu">
       <div style="padding:6px 10px 4px;font-size:11px;font-weight:600;color:var(--text-muted);">${escapeHtml(row.name || `Row ${rowIndex + 1}`)}</div>
       <button type="button" class="menu-item" role="menuitem" data-act="edit">${icon('edit', 14)} Edit row</button>
+      <button type="button" class="menu-item" role="menuitem" data-act="up"${rowIndex <= 0 ? ' disabled' : ''}>${icon('arrowUp', 14)} Move up <span style="margin-left:auto;color:var(--text-muted);">&uarr;</span></button>
+      <button type="button" class="menu-item" role="menuitem" data-act="down"${rowIndex >= (snap?.rows.length ?? 0) - 1 ? ' disabled' : ''}>${icon('arrowDown', 14)} Move down <span style="margin-left:auto;color:var(--text-muted);">&darr;</span></button>
       <button type="button" class="menu-item" role="menuitem" data-act="lock">${icon(row.locked ? 'unlock' : 'lock', 14)} ${row.locked ? 'Unlock row' : 'Lock row'}</button>
       ${
         hasUnconfirmedIssue
@@ -824,6 +827,14 @@ export function openQuickReplaceMenu(x: number, y: number, rowIndex: number): vo
     root.querySelector('[data-act="edit"]')?.addEventListener('click', () => {
       closeOverlay();
       openRowComposerModal({ mode: 'edit', rowIndex });
+    });
+    root.querySelector('[data-act="up"]')?.addEventListener('click', () => {
+      closeOverlay();
+      void doReorderRow(rowIndex, rowIndex - 1);
+    });
+    root.querySelector('[data-act="down"]')?.addEventListener('click', () => {
+      closeOverlay();
+      void doReorderRow(rowIndex, rowIndex + 1);
     });
     root.querySelector('[data-act="lock"]')?.addEventListener('click', () => {
       closeOverlay();
@@ -921,5 +932,47 @@ export function openQrSyncModal(): void {
         if (ok) closeOverlay();
       });
     })();
+  });
+}
+
+// ── 10. Copy fallback modal (shown when the clipboard write fails) ───────────
+
+export function openCopyFallbackModal(title: string, text: string, reason: string): void {
+  const html = `
+    <div class="modal-backdrop" data-close-backdrop>
+      <div class="modal modal-card" style="max-width:480px;" role="dialog" aria-modal="true" aria-labelledby="copy-fb-title">
+        <div class="modal-header">
+          <h2 class="modal-title" id="copy-fb-title">${escapeHtml(title)}</h2>
+          <button type="button" class="btn btn-ghost btn-icon btn-sm" data-close-modal aria-label="Close modal">${icon('x', 16)}</button>
+        </div>
+        <div class="modal-body">
+          <div style="display:flex;gap:12px;align-items:flex-start;">
+            <span style="color:var(--amber-warn);margin-top:2px;">${icon('alert', 18)}</span>
+            <p style="margin:0;color:var(--text-secondary);font-size:13px;">Could not copy to the clipboard: ${escapeHtml(reason)}. Select the text below and copy it manually.</p>
+          </div>
+          <textarea class="input" id="copy-fb-text" readonly rows="8" style="width:100%;height:auto;font-family:var(--font-mono);font-size:12px;padding:10px;resize:vertical;">${escapeHtml(text)}</textarea>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal>Close</button>
+          <button type="button" class="btn btn-primary" id="btn-copy-fb-select">Select all</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  mountOverlay(html, (root) => {
+    root.querySelector('[data-close-backdrop]')?.addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) closeOverlay();
+    });
+    root.querySelectorAll('[data-close-modal]').forEach((btn) =>
+      btn.addEventListener('click', () => closeOverlay())
+    );
+    const ta = root.querySelector('#copy-fb-text') as HTMLTextAreaElement | null;
+    const selectAll = (): void => {
+      ta?.focus();
+      ta?.select();
+    };
+    root.querySelector('#btn-copy-fb-select')?.addEventListener('click', selectAll);
+    selectAll();
   });
 }

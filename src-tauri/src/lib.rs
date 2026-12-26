@@ -94,6 +94,8 @@ pub fn run() {
             commands::delete_truck,
             commands::copy_trucks,
             commands::copy_spares,
+            commands::reorder_assignment_row,
+            commands::write_clipboard_text,
             commands::undo,
             commands::list_backups,
             commands::restore_backup,

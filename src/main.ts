@@ -2,7 +2,7 @@
 
 import './styles/app.css';
 import { isTauriRuntime } from './api';
-import { openQrSyncModal, openRowComposerModal } from './components/modals';
+import { openCopyFallbackModal, openQrSyncModal, openRowComposerModal } from './components/modals';
 import { icon } from './icons';
 import { FxOverlay } from './motion/fx';
 import {
@@ -10,6 +10,7 @@ import {
   changeDate,
   dismissToast,
   doCopyTrucks,
+  doReorderRow,
   doUndo,
   escapeHtml,
   loadBoard,
@@ -64,7 +65,12 @@ function scrollToTop(): void {
   if (mainEl) mainEl.scrollTop = 0;
 }
 
+let lastTopbarKey = '';
+
 function renderTopbar(): void {
+  const key = `${state.view}|${state.date}|${state.savedLabel}|${state.appVersion}|${isTauriRuntime()}`;
+  if (key === lastTopbarKey) return;
+  lastTopbarKey = key;
   const today = todayIso();
   const tomorrow = addDaysIso(today, 1);
   const inTauri = isTauriRuntime();
@@ -209,9 +215,14 @@ function renderToasts(): void {
   });
 }
 
+let lastBottomKey = '';
+
 function render(): void {
   renderTopbar();
-  renderBottomNav();
+  if (lastBottomKey !== state.view) {
+    lastBottomKey = state.view;
+    renderBottomNav();
+  }
   renderToasts();
 
   if (lastView !== state.view) {
@@ -244,10 +255,33 @@ subscribe(() => {
 });
 
 // Custom cross-module events
+window.addEventListener('ys:toasts', () => renderToasts());
+window.addEventListener('ys:copy-fallback', (e) => {
+  const d = (e as CustomEvent<{ title: string; text: string; reason: string }>).detail;
+  if (d) openCopyFallbackModal(d.title, d.text, d.reason);
+});
 window.addEventListener('ys:render', () => render());
 window.addEventListener('ys:navigate', (e) => {
   const target = (e as CustomEvent<ViewId>).detail;
   if (target) setView(target);
+});
+
+// Alt+Arrow row reordering on the board
+window.addEventListener('keydown', (e) => {
+  if (!e.altKey || e.ctrlKey || e.metaKey) return;
+  if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+  if (state.view !== 'board' || state.selectedRowIndex === null || !state.snapshot) return;
+  const tag = (e.target as HTMLElement | null)?.tagName ?? '';
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+  const from = state.selectedRowIndex;
+  const to = e.key === 'ArrowUp' ? from - 1 : from + 1;
+  if (to < 0 || to >= state.snapshot.rows.length) return;
+  e.preventDefault();
+  void doReorderRow(from, to).then(() => {
+    document
+      .querySelector<HTMLElement>(`.board-row[data-row-index="${to}"]`)
+      ?.focus({ preventScroll: true });
+  });
 });
 
 // Global keyboard shortcuts

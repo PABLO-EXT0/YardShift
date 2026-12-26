@@ -17,6 +17,8 @@ import {
   listBackups,
   loadPreviewData,
   parseAndApplySheet,
+  reorderAssignmentRow,
+  writeClipboardText,
   restoreBackup,
   swapOrReplace,
   syncCreatePairingOffer,
@@ -540,7 +542,7 @@ export const state: AppState = {
   updateInfo: null,
   updateBusy: false,
   lastIssuesSummary: [],
-  appVersion: '0.1.0',
+  appVersion: '0.1.1',
 };
 
 export function subscribe(listener: () => void): () => void {
@@ -576,6 +578,10 @@ export function toggleReduceMotion(explicit?: boolean): void {
   notify();
 }
 
+function emitToasts(): void {
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('ys:toasts'));
+}
+
 export function showToast(
   message: string,
   variant: 'default' | 'accent' | 'danger' = 'default',
@@ -592,7 +598,7 @@ export function showToast(
   if (state.toasts.length > 4) {
     state.toasts.shift();
   }
-  notify();
+  emitToasts();
 
   const duration = options?.durationMs ?? (options?.actionLabel ? 5200 : 3000);
   if (typeof window !== 'undefined') {
@@ -607,7 +613,7 @@ export function dismissToast(id: number): void {
   const idx = state.toasts.findIndex((t) => t.id === id);
   if (idx >= 0) {
     state.toasts.splice(idx, 1);
-    notify();
+    emitToasts();
   }
 }
 
@@ -716,7 +722,9 @@ export function setAllVisibleTruckSelection(ids: string[], selected: boolean): v
 
 export function selectRow(index: number | null): void {
   state.selectedRowIndex = index;
-  notify();
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('ys:selection', { detail: index }));
+  }
 }
 
 export async function loadBoard(date = state.date): Promise<void> {
@@ -847,6 +855,9 @@ export async function doAutoAssign(fillEmptyOnly = false): Promise<boolean> {
   );
   if (!res) return false;
   applyMutation(res, state.date);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('ys:fx-burst', { detail: { anchorId: 'btn-auto-assign' } }));
+  }
   showToast(res.message || 'Auto-assign complete', 'accent', {
     actionLabel: 'Undo',
     onAction: () => {
@@ -865,28 +876,62 @@ export async function doUndo(): Promise<boolean> {
   return true;
 }
 
+async function copyWithFallback(
+  text: string,
+  noun: 'truck' | 'spare',
+  anchorId: string
+): Promise<void> {
+  try {
+    await writeClipboardText(text);
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('ys:copy-fallback', {
+          detail: { title: `Copy ${noun}s`, text, reason },
+        })
+      );
+    }
+    return;
+  }
+  const count = text.split('\n').filter((l) => l.trim().length > 0).length;
+  showToast(`Copied ${count} ${noun}${count === 1 ? '' : 's'} to clipboard`, 'accent');
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('ys:fx-burst', { detail: { anchorId } }));
+  }
+}
+
 export async function doCopyTrucks(): Promise<void> {
   const text = await runAction(() => copyTrucks({ date: state.date }));
   if (text === null) return;
-  try {
-    await navigator.clipboard.writeText(text);
-    const count = text.split('\n').filter((l) => l.trim().length > 0).length;
-    showToast(`Copied ${count} truck${count === 1 ? '' : 's'} to clipboard`, 'accent');
-  } catch {
-    showToast('Clipboard blocked — select text to copy', 'danger');
-  }
+  await copyWithFallback(text, 'truck', 'btn-copy-trucks');
 }
 
 export async function doCopySpares(): Promise<void> {
   const text = await runAction(() => copySpares({ date: state.date }));
   if (text === null) return;
-  try {
-    await navigator.clipboard.writeText(text);
-    const count = text.split('\n').filter((l) => l.trim().length > 0).length;
-    showToast(`Copied ${count} spare${count === 1 ? '' : 's'} to clipboard`, 'accent');
-  } catch {
-    showToast('Clipboard blocked — select text to copy', 'danger');
+  await copyWithFallback(text, 'spare', 'btn-copy-spares');
+}
+
+export async function doReorderRow(fromIndex: number, toIndex: number): Promise<boolean> {
+  const len = state.snapshot?.rows.length ?? 0;
+  if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0 || fromIndex >= len || toIndex >= len) {
+    return false;
   }
+  const res = await runAction(
+    () => reorderAssignmentRow({ date: state.date, from_index: fromIndex, to_index: toIndex }),
+    'Saving...'
+  );
+  if (!res) return false;
+  if (state.selectedRowIndex === fromIndex) state.selectedRowIndex = toIndex;
+  applyMutation(res, state.date);
+  showToast(`Moved row #${fromIndex + 1} → #${toIndex + 1}`, 'default', {
+    actionLabel: 'Undo',
+    onAction: () => {
+      void doUndo();
+    },
+  });
+  return true;
 }
 
 export async function doPasteSheet(mode: PasteMode, text: string): Promise<boolean> {

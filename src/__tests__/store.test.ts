@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   addAssignmentRow,
   deleteAssignmentRow,
@@ -9,6 +9,11 @@ import {
 } from '../api';
 import {
   addDaysIso,
+  doReorderRow,
+  doUndo,
+  selectRow,
+  state,
+  subscribe,
   computeBoardCounts,
   filterBoardRows,
   filterFleetTrucks,
@@ -142,5 +147,48 @@ describe('browser-preview add/edit/delete row + undo', () => {
     const undoneDelete = await undo(date);
     expect(undoneDelete.data.days[date].rows).toHaveLength(9);
     expect(undoneDelete.data.days[date].rows[8].name).toBe('Casey Morgan');
+  });
+});
+
+describe('row reordering and selection', () => {
+  const names = () => state.snapshot!.rows.map((r) => r.name);
+
+  async function boot(): Promise<void> {
+    const date = todayIso();
+    loadPreviewData(date);
+    state.date = date;
+    state.snapshot = await getBoard(date);
+  }
+
+  it('moves a row down, up, and undo restores order', async () => {
+    await boot();
+    const original = names();
+
+    expect(await doReorderRow(0, 2)).toBe(true);
+    expect(names()).toEqual([original[1], original[2], original[0], ...original.slice(3)]);
+
+    expect(await doReorderRow(2, 1)).toBe(true);
+    expect(names()).toEqual([original[1], original[0], original[2], ...original.slice(3)]);
+
+    expect(await doUndo()).toBe(true);
+    expect(await doUndo()).toBe(true);
+    expect(names()).toEqual(original);
+  });
+
+  it('rejects out-of-range and no-op moves', async () => {
+    await boot();
+    expect(await doReorderRow(0, 0)).toBe(false);
+    expect(await doReorderRow(-1, 2)).toBe(false);
+    expect(await doReorderRow(0, 99)).toBe(false);
+  });
+
+  it('selectRow updates selection without full subscribe notifications', () => {
+    const listener = vi.fn();
+    const unsub = subscribe(listener);
+    selectRow(3);
+    expect(state.selectedRowIndex).toBe(3);
+    expect(listener).not.toHaveBeenCalled();
+    unsub();
+    selectRow(null);
   });
 });

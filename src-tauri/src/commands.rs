@@ -322,6 +322,85 @@ pub async fn delete_assignment_row(
 }
 
 #[tauri::command]
+pub fn write_clipboard_text(app: AppHandle, text: String) -> Result<(), String> {
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+    app.clipboard().write_text(text).map_err(|e| e.to_string())
+}
+
+fn move_row<T>(rows: &mut Vec<T>, from: usize, to: usize) -> Result<(), String> {
+    let len = rows.len();
+    if from >= len {
+        return Err(format!("Row index {from} out of range (len {len})."));
+    }
+    if to >= len {
+        return Err(format!("Row index {to} out of range (len {len})."));
+    }
+    let item = rows.remove(from);
+    rows.insert(to, item);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn reorder_assignment_row(
+    state: State<'_, AppState>,
+    date: String,
+    from_index: usize,
+    to_index: usize,
+) -> Result<FleetData, String> {
+    validate_date(&date)?;
+    let date_key = date.trim().to_string();
+    let latest = {
+        let mut inner = state.lock_inner()?;
+        if from_index == to_index {
+            return Ok(inner.data.clone());
+        }
+        let row_count = inner
+            .data
+            .days
+            .get(&date_key)
+            .map(|d| d.rows.len())
+            .unwrap_or(0);
+        if from_index >= row_count || to_index >= row_count {
+            return Err(format!("Row index out of range (len {row_count})."));
+        }
+        AppState::push_undo(&mut inner);
+        let device_id = inner.identity.device_id().to_string();
+        let new_rev = inner.data.revision.saturating_add(1);
+        if let Some(day) = inner.data.days.get_mut(&date_key) {
+            move_row(&mut day.rows, from_index, to_index)?;
+            touch_day(day, new_rev);
+        }
+        AppState::bump_revision(&mut inner.data, &device_id);
+        state.persist_data(&mut inner.data)?;
+        inner.data.clone()
+    };
+    state.sync_data_to_server(latest.clone()).await;
+    Ok(latest)
+}
+
+#[cfg(test)]
+mod reorder_tests {
+    use super::move_row;
+
+    #[test]
+    fn moves_forward_and_back() {
+        let mut v = vec![1, 2, 3, 4];
+        move_row(&mut v, 0, 2).unwrap();
+        assert_eq!(v, [2, 3, 1, 4]);
+        move_row(&mut v, 3, 0).unwrap();
+        assert_eq!(v, [4, 2, 3, 1]);
+    }
+
+    #[test]
+    fn rejects_out_of_range() {
+        let mut v = vec![1, 2];
+        assert!(move_row(&mut v, 2, 0).is_err());
+        assert!(move_row(&mut v, 0, 2).is_err());
+        assert_eq!(v, [1, 2]);
+    }
+}
+
+#[tauri::command]
 pub async fn swap_or_replace(
     state: State<'_, AppState>,
     date: String,

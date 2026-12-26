@@ -549,6 +549,42 @@ export async function deleteAssignmentRow(input: DeleteAssignmentRowInput): Prom
   return buildResult(input.date, 'Row removed');
 }
 
+export async function writeClipboardText(text: string): Promise<void> {
+  if (isTauriRuntime()) {
+    return invoke<void>('write_clipboard_text', { text });
+  }
+  if (typeof navigator === 'undefined' || !navigator.clipboard) {
+    throw new Error('Clipboard API is not available in this browser context');
+  }
+  await navigator.clipboard.writeText(text);
+}
+
+export async function reorderAssignmentRow(input: {
+  date: string;
+  from_index: number;
+  to_index: number;
+}): Promise<MutationResult> {
+  if (isTauriRuntime()) {
+    const data = await invoke<FleetData>('reorder_assignment_row', {
+      date: input.date,
+      fromIndex: input.from_index,
+      toIndex: input.to_index,
+    });
+    return fleetDataToMutationResult(data, input.date, 'Row moved');
+  }
+  pushUndo();
+  const rows = ensureDay(input.date);
+  if (
+    input.from_index >= 0 && input.from_index < rows.length &&
+    input.to_index >= 0 && input.to_index < rows.length
+  ) {
+    const [moved] = rows.splice(input.from_index, 1);
+    rows.splice(input.to_index, 0, moved);
+  }
+  bumpRevision();
+  return buildResult(input.date, 'Row moved');
+}
+
 export async function swapOrReplace(input: SwapOrReplaceInput): Promise<MutationResult> {
   if (isTauriRuntime()) {
     let unitId = input.truck_id ?? '';
