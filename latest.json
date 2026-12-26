@@ -1,0 +1,20 @@
+{
+  "version": "0.1.0",
+  "notes": "- fix: use valid Tauri bundle category (Utility) (76a75d9)\n- feat: initial YardShift v0.1.0 cross-platform app, encrypted sync, and gated release feed (4ed313c)",
+  "pub_date": "2026-12-26T17:44:46Z",
+  "platforms": {
+    "linux-x86_64": {
+      "url": "https://github.com/PABLO-EXT0/YardShift/releases/download/yardshift-v0.1.0/YardShift_0.1.0_amd64.AppImage",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSSGNYeUVsYVlQSzVqWmxLOTlnRnNoYjhmRkx1eW1iSXAxL3AybTZwSWZZVmpMMnpOeGp6U0FvVllNc3pkbU9WellTL0lFdEVLaFJKTDdiZTNlQ1FYcVN5RXV1cG9TRmcwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MzA3MDg1CWZpbGU6WWFyZFNoaWZ0XzAuMS4wX2FtZDY0LkFwcEltYWdlCXZlcnNpb246MC4xLjAKZnJMaXJwVllORWFTakp5dTV0UWszNTF3UWFtbTNFT25GUzB6YTdUU1EveUtldThiV2w4VkQrbnhhaG1ublpYTTdUaExkYnFhVmM1ZFZuMmZPa3Y0QkE9PQo="
+    },
+    "windows-x86_64": {
+      "url": "https://github.com/PABLO-EXT0/YardShift/releases/download/yardshift-v0.1.0/YardShift_0.1.0_x64-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSSGNYeUVsYVlQSzluV0RpLzZUZm5IWTMya2Q3aW9HeUwySWlNaG1POTkwbXZIM2U0YmR1ZEZvSlRjenRlNkQzdG5pa0FkWnMxYk9vbTU4aGFkR2dyRDlrR3dmaUMwSUF3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MzA3MDg1CWZpbGU6WWFyZFNoaWZ0XzAuMS4wX3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjEuMAo4c2dlb0l2eWg2Z0REQmhCWkpMRzV0VmVzeTdiMXc2REJjR2hLaFZSVUNLM0xBeldkL0grSUtEd1ZVMFA1RzBZSUE4a3QveUhDM2Ridkpnb2NPL3FDdz09Cg=="
+    },
+    "android-aarch64": {
+      "url": "https://github.com/PABLO-EXT0/YardShift/releases/download/yardshift-v0.1.0/YardShift-0.1.0-android-arm64.apk",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSSGNYeUVsYVlQSzNpWVZvVE1LZSthcXA4dWE5U3QwcEhLWitjVkRRSTE1eFlNSnBmWUFVeEtLTUlFSkx4dVlod3dBaVhWTFFSUWhGejUrY3F0bjJNeTdpdVhoSWYwSWdBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MzA3MDg1CWZpbGU6WWFyZFNoaWZ0LTAuMS4wLWFuZHJvaWQtYXJtNjQuYXBrCXZlcnNpb246MC4xLjAKZk1PdXh2YVoxallZeGp4YUh4T1Y0WjFVYThVdHF0ZENJUlluTG1TbUxiOGRpNE5JeTRTTTF1S1o1NjVQYzdIa040WnVaVDE4ZUZsMmQrVUNaQ1NtQkE9PQo=",
+      "sha256": "f1db91c1dd8deee38373da95060b30398b505a5fddbb38f457d3314325047593"
+    }
+  }
+}
