@@ -14,10 +14,11 @@ import {
   setAllVisibleTruckSelection,
   setFleetFilter,
   setFleetSearch,
+  setFleetSort,
   state,
   toggleTruckSelection,
 } from '../state/store';
-import type { FleetFilter } from '../state/store';
+import type { FleetFilter, FleetSortKey } from '../state/store';
 import type { TruckStatus } from '../types';
 
 const FILTERS: Array<{ id: FleetFilter; label: string }> = [
@@ -28,7 +29,19 @@ const FILTERS: Array<{ id: FleetFilter; label: string }> = [
   { id: 'flagged', label: 'Flagged' },
   { id: 'sleeper', label: 'Sleepers' },
   { id: 'daycab', label: 'Day cabs' },
+  { id: 'unavailable', label: 'Unavailable' },
 ];
+
+function ariaSort(key: FleetSortKey): string {
+  if (state.fleetSortKey !== key) return 'none';
+  return state.fleetSortDir === 'asc' ? 'ascending' : 'descending';
+}
+
+function sortBtn(key: FleetSortKey, label: string): string {
+  const active = state.fleetSortKey === key;
+  const arrow = !active ? '↕' : state.fleetSortDir === 'asc' ? '↑' : '↓';
+  return `<button type="button" class="sort-btn${active ? ' is-active' : ''}" data-fleet-sort="${key}">${label}<span class="sort-ind" aria-hidden="true">${arrow}</span></button>`;
+}
 
 export function renderFleetView(container: HTMLElement): void {
   const snap = state.snapshot;
@@ -39,7 +52,7 @@ export function renderFleetView(container: HTMLElement): void {
 
   const fleet = snap.data.fleet;
   const allTrucks = Object.values(fleet);
-  const trucks = filterFleetTrucks(fleet, state.fleetFilter, state.fleetSearch);
+  const trucks = filterFleetTrucks(fleet, state.fleetFilter, state.fleetSearch, state.fleetSortKey, state.fleetSortDir);
   const selectedIds = [...state.selectedTruckIds].filter((id) => Boolean(fleet[id]));
   const allVisibleSelected =
     trucks.length > 0 && trucks.every((t) => state.selectedTruckIds.has(t.id));
@@ -135,11 +148,11 @@ export function renderFleetView(container: HTMLElement): void {
                 <th style="width:40px;">
                   <input type="checkbox" id="fleet-select-all" aria-label="Select all visible trucks"${allVisibleSelected ? ' checked' : ''} />
                 </th>
-                <th>Unit ID</th>
-                <th>Make</th>
-                <th>Cab</th>
-                <th>Status</th>
-                <th>Flags &amp; note</th>
+                <th aria-sort="${ariaSort('id')}">${sortBtn('id', 'Unit ID')}</th>
+                <th aria-sort="${ariaSort('make')}">${sortBtn('make', 'Make')}</th>
+                <th aria-sort="${ariaSort('cab')}">${sortBtn('cab', 'Cab')}</th>
+                <th aria-sort="${ariaSort('status')}">${sortBtn('status', 'Status')}</th>
+                <th aria-sort="${ariaSort('flags')}">${sortBtn('flags', 'Flags &amp; note')}</th>
                 <th style="text-align:right;">Actions</th>
               </tr>
             </thead>
@@ -209,6 +222,12 @@ export function renderFleetView(container: HTMLElement): void {
   container.querySelectorAll('[data-fleet-filter]').forEach((btn) => {
     btn.addEventListener('click', () => {
       setFleetFilter((btn as HTMLElement).dataset.fleetFilter as FleetFilter);
+    });
+  });
+
+  container.querySelectorAll('[data-fleet-sort]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      setFleetSort((btn as HTMLElement).dataset.fleetSort as FleetSortKey);
     });
   });
 

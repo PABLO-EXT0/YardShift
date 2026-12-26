@@ -68,7 +68,10 @@ export type FleetFilter =
   | 'Down'
   | 'flagged'
   | 'sleeper'
-  | 'daycab';
+  | 'daycab'
+  | 'unavailable';
+
+export type FleetSortKey = 'id' | 'make' | 'cab' | 'status' | 'flags';
 
 export interface ToastItem {
   id: number;
@@ -118,6 +121,8 @@ export interface AppState {
   selectedRowIndex: number | null;
   fleetSearch: string;
   fleetFilter: FleetFilter;
+  fleetSortKey: FleetSortKey;
+  fleetSortDir: 'asc' | 'desc';
   selectedTruckIds: Set<string>;
   reduceMotion: boolean;
   swapFlashRows: Set<number>;
@@ -362,7 +367,9 @@ export function filterBoardRows(
 export function filterFleetTrucks(
   fleet: Record<string, Truck>,
   filter: FleetFilter,
-  search: string
+  search: string,
+  sortKey: FleetSortKey = 'id',
+  sortDir: 'asc' | 'desc' = 'asc'
 ): Truck[] {
   const q = search.trim().toLowerCase();
   return Object.values(fleet)
@@ -384,12 +391,39 @@ export function filterFleetTrucks(
           return truck.is_sleeper;
         case 'daycab':
           return !truck.is_sleeper;
+        case 'unavailable':
+          return truck.status === 'OnHold' || truck.status === 'Down';
         case 'all':
         default:
           return true;
       }
     })
-    .sort((a, b) => a.id.localeCompare(b.id));
+    .sort((a, b) => {
+      const pin = (a.status === 'OnHold' ? 0 : 1) - (b.status === 'OnHold' ? 0 : 1);
+      if (pin !== 0) return pin;
+      const dir = sortDir === 'desc' ? -1 : 1;
+      const statusRank = (t: Truck): number => (t.status === 'OnHold' ? 0 : t.status === 'Down' ? 1 : 2);
+      const flagRank = (t: Truck): number => (t.flagged ? 2 : 0) + (t.note ? 1 : 0);
+      let c = 0;
+      switch (sortKey) {
+        case 'make':
+          c = (a.make || '').localeCompare(b.make || '');
+          break;
+        case 'cab':
+          c = Number(b.is_sleeper) - Number(a.is_sleeper);
+          break;
+        case 'status':
+          c = statusRank(a) - statusRank(b);
+          break;
+        case 'flags':
+          c = flagRank(a) - flagRank(b);
+          break;
+        default:
+          c = a.id.localeCompare(b.id);
+      }
+      if (c !== 0) return c * dir;
+      return a.id.localeCompare(b.id);
+    });
 }
 
 export function rankEligibleSpares(
@@ -531,6 +565,8 @@ export const state: AppState = {
   selectedRowIndex: null,
   fleetSearch: '',
   fleetFilter: 'all',
+  fleetSortKey: 'id',
+  fleetSortDir: 'asc',
   selectedTruckIds: new Set<string>(),
   reduceMotion: readInitialReducedMotion(),
   swapFlashRows: new Set<number>(),
@@ -542,7 +578,7 @@ export const state: AppState = {
   updateInfo: null,
   updateBusy: false,
   lastIssuesSummary: [],
-  appVersion: '0.1.1',
+  appVersion: '0.1.2',
 };
 
 export function subscribe(listener: () => void): () => void {
@@ -702,6 +738,16 @@ export function setFleetFilter(filter: FleetFilter): void {
   notify();
 }
 
+export function setFleetSort(key: FleetSortKey): void {
+  if (state.fleetSortKey === key) {
+    state.fleetSortDir = state.fleetSortDir === 'asc' ? 'desc' : 'asc';
+  } else {
+    state.fleetSortKey = key;
+    state.fleetSortDir = 'asc';
+  }
+  notify();
+}
+
 export function toggleTruckSelection(id: string): void {
   if (state.selectedTruckIds.has(id)) {
     state.selectedTruckIds.delete(id);
@@ -855,9 +901,6 @@ export async function doAutoAssign(fillEmptyOnly = false): Promise<boolean> {
   );
   if (!res) return false;
   applyMutation(res, state.date);
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('ys:fx-burst', { detail: { anchorId: 'btn-auto-assign' } }));
-  }
   showToast(res.message || 'Auto-assign complete', 'accent', {
     actionLabel: 'Undo',
     onAction: () => {
@@ -879,7 +922,7 @@ export async function doUndo(): Promise<boolean> {
 async function copyWithFallback(
   text: string,
   noun: 'truck' | 'spare',
-  anchorId: string
+  _anchorId: string
 ): Promise<void> {
   try {
     await writeClipboardText(text);
@@ -896,9 +939,6 @@ async function copyWithFallback(
   }
   const count = text.split('\n').filter((l) => l.trim().length > 0).length;
   showToast(`Copied ${count} ${noun}${count === 1 ? '' : 's'} to clipboard`, 'accent');
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('ys:fx-burst', { detail: { anchorId } }));
-  }
 }
 
 export async function doCopyTrucks(): Promise<void> {

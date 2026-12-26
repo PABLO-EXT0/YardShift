@@ -30,7 +30,7 @@ export function renderRulesView(container: HTMLElement): void {
       <div>
         <h1 style="margin:0;font-size:24px;font-weight:700;letter-spacing:-0.02em;">Rules &amp; settings</h1>
         <p style="margin:4px 0 0;font-size:13px;color:var(--text-muted);">
-          Every tour label, reserve count, reuse window, and driver restriction is configurable.
+          Set your tour names, truck preferences and per-driver rules.
         </p>
       </div>
     </div>
@@ -39,30 +39,31 @@ export function renderRulesView(container: HTMLElement): void {
       <div class="cards-grid">
         <section class="card">
           <div>
-            <h2 class="card-title">Tour labels &amp; matching</h2>
-            <p class="card-desc">Define how YardShift detects priority or sleeper tours.</p>
+            <h2 class="card-title">Tour names &amp; preferences</h2>
+            <p class="card-desc">How your tours are named and which trucks they prefer.</p>
           </div>
 
           <div class="form-grid">
             <label class="field">
-              <span class="field-label">Primary tour label</span>
+              <span class="field-label">Primary tour name</span>
               <input class="input" name="primary_tour_label" type="text" value="${escapeHtml(s.primary_tour_label)}" />
             </label>
             <label class="field">
-              <span class="field-label">Priority tour label</span>
+              <span class="field-label">Priority tour name</span>
               <input class="input" name="priority_tour_label" type="text" value="${escapeHtml(s.priority_tour_label)}" />
             </label>
           </div>
 
           <label class="field">
-            <span class="field-label">Priority tour match regex</span>
-            <input class="input mono" name="priority_tour_match_regex" type="text" value="${escapeHtml(s.priority_tour_match_regex)}" />
-            <span class="field-hint">Routes matching this pattern are auto-marked as priority.</span>
+            <span class="field-label">Preferred truck tag or prefix</span>
+            <input class="input" name="preferred_priority_tag_or_prefix" type="text" placeholder="For example PRI-" value="${escapeHtml(s.preferred_priority_tag_or_prefix)}" />
+            <span class="field-hint">Priority tours try trucks with this tag or starting letters first.</span>
           </label>
 
           <label class="field">
-            <span class="field-label">Preferred priority tag or prefix</span>
-            <input class="input mono" name="preferred_priority_tag_or_prefix" type="text" placeholder="e.g. PRI-" value="${escapeHtml(s.preferred_priority_tag_or_prefix)}" />
+            <span class="field-label">Issue flag label</span>
+            <input class="input" name="issue_flag_label" type="text" placeholder="For example Geotab issues" value="${escapeHtml(s.issue_flag_label)}" />
+            <span class="field-hint">Shown on trucks flagged with a problem.</span>
           </label>
 
           <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;">
@@ -70,56 +71,13 @@ export function renderRulesView(container: HTMLElement): void {
             <span>Priority tours require a sleeper cab</span>
           </label>
         </section>
-
-        <section class="card">
-          <div>
-            <h2 class="card-title">Reserves &amp; retention</h2>
-            <p class="card-desc">Protect sleeper reserves and control issue labels.</p>
-          </div>
-
-          <div class="form-grid">
-            <label class="field">
-              <span class="field-label">Sleeper reserve count</span>
-              <input class="input tabular" name="sleeper_reserve_count" type="number" min="0" max="50" value="${s.sleeper_reserve_count}" />
-            </label>
-            <label class="field">
-              <span class="field-label">Retention days</span>
-              <input class="input tabular" name="retention_days" type="number" min="1" max="365" value="${s.retention_days}" />
-            </label>
-          </div>
-
-          <label class="field">
-            <span class="field-label">Issue flag label</span>
-            <input class="input" name="issue_flag_label" type="text" value="${escapeHtml(s.issue_flag_label)}" />
-          </label>
-
-          <div class="field">
-            <div style="display:flex;align-items:center;justify-content:space-between;">
-              <span class="field-label">Reuse hour pairs (allowed back-to-back)</span>
-              <button type="button" class="btn btn-ghost btn-sm" id="btn-add-pair">${icon('plus', 13)} Add pair</button>
-            </div>
-            <div id="reuse-pairs-list" style="display:flex;flex-direction:column;gap:8px;">
-              ${s.reuse_hour_pairs
-                .map(
-                  ([a, b], idx) => `
-                <div class="reuse-pair-row" style="display:flex;align-items:center;gap:8px;">
-                  <input class="input tabular" type="number" min="0" max="23" data-pair-a value="${a}" aria-label="Start hour" style="width:84px;" />
-                  <span style="color:var(--text-muted);font-size:12px;">and</span>
-                  <input class="input tabular" type="number" min="0" max="23" data-pair-b value="${b}" aria-label="End hour" style="width:84px;" />
-                  <button type="button" class="btn btn-ghost btn-icon btn-sm" data-remove-pair="${idx}" aria-label="Remove hour pair">${icon('trash', 14)}</button>
-                </div>`
-                )
-                .join('')}
-            </div>
-          </div>
-        </section>
       </div>
 
       <section class="card">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
           <div>
-            <h2 class="card-title">Per-driver custom rules</h2>
-            <p class="card-desc">Restrict allowed makes, preferred units, or excluded prefixes per driver.</p>
+            <h2 class="card-title">Per-driver preferences</h2>
+            <p class="card-desc">Limit makes, set a preferred unit, or skip certain unit prefixes for a driver.</p>
           </div>
           <button type="button" class="btn btn-sm" id="btn-add-driver-rule">${icon('plus', 14)} Add driver rule</button>
         </div>
@@ -128,12 +86,12 @@ export function renderRulesView(container: HTMLElement): void {
           <table class="data-table" id="driver-rules-table">
             <thead>
               <tr>
-                <th>Driver name</th>
+                <th>Driver</th>
                 <th>Allowed makes</th>
                 <th>Preferred unit</th>
                 <th>Exclude prefixes</th>
-                <th>Rank</th>
-                <th>No sleeper (primary)</th>
+                <th>Priority</th>
+                <th>Day cab only on primary</th>
                 <th style="width:44px;"></th>
               </tr>
             </thead>
@@ -157,7 +115,7 @@ export function renderRulesView(container: HTMLElement): void {
       <section class="card">
         <div>
           <h2 class="card-title">Motion &amp; accessibility</h2>
-          <p class="card-desc">Reduce canyon parallax, sparks, and 3D card tilt effects.</p>
+          <p class="card-desc">Turn off decorative movement.</p>
         </div>
         <label style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px;border-radius:var(--r-card);background:var(--bg);border:1px solid var(--border);cursor:pointer;">
           <span style="font-size:13px;font-weight:500;">Reduce motion</span>
@@ -217,7 +175,7 @@ export function renderRulesView(container: HTMLElement): void {
 
       <section class="card" id="legacy-import-card">
         <div>
-          <h2 class="card-title">Import legacy v0.5 fleet.json</h2>
+          <h2 class="card-title">Import v0.5 data</h2>
           <p class="card-desc">Paste the contents of a v0.5 <span class="mono">fleet.json</span> or choose a file.</p>
         </div>
         <textarea class="textarea" id="legacy-json-input" rows="4" placeholder='{"fleet": {}, "days": {}}'></textarea>
@@ -233,25 +191,6 @@ export function renderRulesView(container: HTMLElement): void {
       </section>
     </div>
   `;
-
-  // Reuse pairs add/remove
-  const pairsList = container.querySelector('#reuse-pairs-list') as HTMLElement;
-  container.querySelector('#btn-add-pair')?.addEventListener('click', () => {
-    const row = document.createElement('div');
-    row.className = 'reuse-pair-row';
-    row.style.cssText = 'display:flex;align-items:center;gap:8px;';
-    row.innerHTML = `
-      <input class="input tabular" type="number" min="0" max="23" data-pair-a value="4" aria-label="Start hour" style="width:84px;" />
-      <span style="color:var(--text-muted);font-size:12px;">and</span>
-      <input class="input tabular" type="number" min="0" max="23" data-pair-b value="20" aria-label="End hour" style="width:84px;" />
-      <button type="button" class="btn btn-ghost btn-icon btn-sm" data-remove-pair aria-label="Remove hour pair">${icon('trash', 14)}</button>
-    `;
-    pairsList.appendChild(row);
-    row.querySelector('[data-remove-pair]')?.addEventListener('click', () => row.remove());
-  });
-  pairsList.querySelectorAll('[data-remove-pair]').forEach((btn) => {
-    btn.addEventListener('click', () => btn.closest('.reuse-pair-row')?.remove());
-  });
 
   // Driver rules add/remove
   const rulesBody = container.querySelector('#driver-rules-body') as HTMLElement;
@@ -279,13 +218,6 @@ export function renderRulesView(container: HTMLElement): void {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(form);
-    const reuse_hour_pairs: Array<[number, number]> = [];
-    pairsList.querySelectorAll('.reuse-pair-row').forEach((row) => {
-      const a = Number((row.querySelector('[data-pair-a]') as HTMLInputElement)?.value ?? 0);
-      const b = Number((row.querySelector('[data-pair-b]') as HTMLInputElement)?.value ?? 0);
-      if (!Number.isNaN(a) && !Number.isNaN(b)) reuse_hour_pairs.push([a, b]);
-    });
-
     const driver_rules: DriverRule[] = [];
     rulesBody.querySelectorAll('tr').forEach((tr) => {
       const nameInput = tr.querySelector('[data-rule-name]') as HTMLInputElement | null;
@@ -322,15 +254,15 @@ export function renderRulesView(container: HTMLElement): void {
     const nextSettings: DispatchSettings = {
       primary_tour_label: String(fd.get('primary_tour_label') ?? '').trim() || 'Standard',
       priority_tour_label: String(fd.get('priority_tour_label') ?? '').trim() || 'Priority',
-      priority_tour_match_regex: String(fd.get('priority_tour_match_regex') ?? '').trim(),
+      priority_tour_match_regex: s.priority_tour_match_regex,
       priority_requires_sleeper: (
         form.querySelector('input[name="priority_requires_sleeper"]') as HTMLInputElement
       ).checked,
       preferred_priority_tag_or_prefix: String(fd.get('preferred_priority_tag_or_prefix') ?? '').trim(),
-      sleeper_reserve_count: Math.max(0, Number(fd.get('sleeper_reserve_count') ?? 0)),
-      issue_flag_label: String(fd.get('issue_flag_label') ?? '').trim() || 'Telematics / ELD',
-      reuse_hour_pairs,
-      retention_days: Math.max(1, Number(fd.get('retention_days') ?? 14)),
+      sleeper_reserve_count: s.sleeper_reserve_count,
+      issue_flag_label: String(fd.get('issue_flag_label') ?? '').trim() || s.issue_flag_label || 'Telematics / ELD',
+      reuse_hour_pairs: s.reuse_hour_pairs,
+      retention_days: s.retention_days,
       driver_rules,
     };
     await doUpdateSettings(nextSettings);

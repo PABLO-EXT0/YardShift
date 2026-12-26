@@ -3,11 +3,12 @@ resolver = "2"
 members = [
     "crates/yardshift-core",
     "crates/yardshift-sync",
+    "crates/tauri-plugin-yardshift-android",
     "src-tauri",
 ]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 authors = ["PABLO-EXT0"]
 license = "GPL-3.0-only"

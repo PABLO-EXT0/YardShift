@@ -1010,17 +1010,8 @@ function setupDragAndDrop(container: HTMLElement, fx: FxOverlay): void {
         finished.reorderTo !== null &&
         typeof finished.sourceRow === 'number'
       ) {
-        fx.spawnSparks(e.clientX, e.clientY, 10);
         void doReorderRow(finished.sourceRow, finished.reorderTo);
       } else {
-        fx.launchReturnFlight(
-          { x: e.clientX, y: e.clientY },
-          {
-            x: finished.originRect.left + finished.originRect.width / 2,
-            y: finished.originRect.top + finished.originRect.height / 2,
-          },
-          finished.label
-        );
       }
       return;
     }
@@ -1040,20 +1031,11 @@ function setupDragAndDrop(container: HTMLElement, fx: FxOverlay): void {
 
         if (res) {
           if (container.isConnected && state.date === dropDate && !state.reduceMotion) {
-            fx.spawnSparks(e.clientX, e.clientY, 16);
             const destination = finished.sourceType === 'spare'
               ? Array.from(container.querySelectorAll<HTMLElement>('[data-drag-spare]'))
                   .find(card => card.dataset.dragSpare === displaced)
               : container.querySelector<HTMLElement>(`[data-drag-row="${finished.sourceRow}"]`);
             if (destination && displaced && displaced !== finished.truckId) {
-              const bounds = destination.getBoundingClientRect();
-              const clip = destination.closest('#board-list, #spare-rack')!.getBoundingClientRect();
-              const landing = {
-                x: bounds.left + bounds.width / 2,
-                y: Math.min(innerHeight - 16, clip.bottom - 16,
-                  Math.max(16, clip.top + 16, bounds.top + bounds.height / 2)),
-              };
-              fx.launchReturnFlight({ x: e.clientX, y: e.clientY }, landing, displaced);
               destination.animate?.([
                 { transform: 'scale(1)' },
                 { transform: 'scale(1.07) rotate(-2deg)', offset: 0.4 },
@@ -1075,14 +1057,6 @@ function setupDragAndDrop(container: HTMLElement, fx: FxOverlay): void {
         }
       })();
     } else {
-      fx.launchReturnFlight(
-        { x: e.clientX, y: e.clientY },
-        {
-          x: finished.originRect.left + finished.originRect.width / 2,
-          y: finished.originRect.top + finished.originRect.height / 2,
-        },
-        finished.label
-      );
     }
   };
 

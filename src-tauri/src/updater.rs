@@ -310,17 +310,38 @@ pub async fn install_update(app: &tauri::AppHandle) -> Result<UpdateInstallResul
         .app_cache_dir()
         .map_err(|e| format!("Failed to resolve app cache dir: {e}"))?;
     std::fs::create_dir_all(&cache_dir).map_err(|e| format!("Failed to create cache dir: {e}"))?;
-    let apk_path = cache_dir.join(format!("yardshift-{latest}.apk"));
+    let apk_path = cache_dir.join("update.apk");
     yardshift_core::write_atomic(&apk_path, &pkg_bytes)
         .map_err(|e| format!("Failed to save verified update package: {e}"))?;
 
-    Ok(UpdateInstallResult {
-        started: true,
-        message: format!(
-            "Update {latest} downloaded and signature-verified at {}",
-            apk_path.display()
-        ),
-    })
+    #[cfg(target_os = "android")]
+    {
+        use tauri_plugin_yardshift_android::YardShiftAndroidExt;
+        let handle = app.clone();
+        let started = tauri::async_runtime::spawn_blocking(move || {
+            handle.yardshift_android().install_apk(&apk_path)
+        })
+        .await
+        .map_err(|e| format!("Installer task failed: {e}"))??;
+        Ok(UpdateInstallResult {
+            started,
+            message: if started {
+                "Follow Android's prompt to finish installing the update.".to_string()
+            } else {
+                "Allow YardShift to install apps on the Settings page that opened, then tap Install update again.".to_string()
+            },
+        })
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(UpdateInstallResult {
+            started: true,
+            message: format!(
+                "Update {latest} downloaded and signature-verified at {}",
+                apk_path.display()
+            ),
+        })
+    }
 }
 
 #[cfg(test)]

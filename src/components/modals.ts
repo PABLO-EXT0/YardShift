@@ -68,11 +68,13 @@ function mountOverlay(html: string, onMount: (root: HTMLElement) => void): void 
 
 // ── QR SVG helper (shared with sync view) ────────────────────────────────────
 
-export function renderQrSvg(payload: string, cellSize = 4): string {
+export function renderQrSvg(payload: string, cellSize = 6): string {
   const qr = qrcode(0, 'M');
   qr.addData(payload);
   qr.make();
-  return qr.createSvgTag({ cellSize, margin: 2, scalable: true });
+  const svg = qr.createSvgTag({ cellSize, margin: 2, scalable: true });
+  // Explicit pixel size so the SVG never collapses to 0x0 inside .qr-box.
+  return svg.replace(/<svg\b/, '<svg width="220" height="220"');
 }
 
 export async function decodeQrFromImageFile(file: File): Promise<string | null> {
@@ -911,9 +913,8 @@ export function openQrSyncModal(): void {
       const json = JSON.stringify(offer);
       body.innerHTML = `
         <div style="display:flex;flex-direction:column;align-items:center;gap:12px;text-align:center;">
-          <div class="qr-box">${renderQrSvg(json, 4)}</div>
-          <div class="mono" style="font-size:22px;font-weight:700;letter-spacing:0.16em;color:var(--accent);">${escapeHtml(offer.confirm_code_6digit)}</div>
-          <p class="field-hint" style="margin:0;">Scan with YardShift on Android over LAN or Tailscale. Endpoint: <span class="mono">${escapeHtml(offer.endpoint_url)}</span></p>
+          <div class="qr-box">${renderQrSvg(json)}</div>
+          <p class="field-hint" style="margin:0;">Scan this QR code from YardShift on your other device.</p>
           <label class="btn btn-sm" style="cursor:pointer;">
             ${icon('upload', 14)} Scan QR image
             <input type="file" accept="image/*" id="qr-modal-file" class="sr-only" />

@@ -4082,6 +4082,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tauri-plugin-yardshift-android"
+version = "0.1.2"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
+]
+
+[[package]]
 name = "tauri-runtime"
 version = "2.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5492,7 +5502,7 @@ dependencies = [
 
 [[package]]
 name = "yardshift"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -5506,6 +5516,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-clipboard-manager",
  "tauri-plugin-updater",
+ "tauri-plugin-yardshift-android",
  "tempfile",
  "tokio",
  "yardshift-core",

@@ -1,0 +1,16 @@
+[package]
+name = "tauri-plugin-yardshift-android"
+description = "Internal Android helpers for YardShift (APK installer)."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+links = "tauri-plugin-yardshift-android"
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+tauri = { version = "2" }
+serde.workspace = true
+serde_json.workspace = true

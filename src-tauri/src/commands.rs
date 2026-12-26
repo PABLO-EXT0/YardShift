@@ -322,9 +322,13 @@ pub async fn delete_assignment_row(
 }
 
 #[tauri::command]
-pub fn write_clipboard_text(app: AppHandle, text: String) -> Result<(), String> {
+pub async fn write_clipboard_text(app: AppHandle, text: String) -> Result<(), String> {
     use tauri_plugin_clipboard_manager::ClipboardExt;
-    app.clipboard().write_text(text).map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        app.clipboard().write_text(text).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Clipboard task failed: {e}"))?
 }
 
 fn move_row<T>(rows: &mut Vec<T>, from: usize, to: usize) -> Result<(), String> {

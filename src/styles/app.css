@@ -1323,6 +1323,12 @@ input[type="checkbox"]:disabled {
   gap: var(--sp-3);
 }
 
+.qr-box svg {
+  width: 220px;
+  height: 220px;
+  display: block;
+}
+
 .qr-box {
   display: inline-flex;
   padding: var(--sp-3);
@@ -1884,4 +1890,56 @@ input[type="checkbox"]:disabled {
     max-height: none;
     overflow: visible;
   }
+}
+
+@media (pointer: coarse) {
+  html,
+  body {
+    overscroll-behavior: none;
+  }
+}
+
+.sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+
+.sort-btn:hover,
+.sort-btn.is-active {
+  color: var(--text);
+}
+
+.sort-ind {
+  font-size: 12px;
+  opacity: 0.5;
+}
+
+.sort-btn.is-active .sort-ind {
+  opacity: 1;
+  color: var(--accent);
+}
+
+.scan-view {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.scan-video {
+  width: 100%;
+  max-width: 320px;
+  aspect-ratio: 1 / 1;
+  object-fit: cover;
+  border-radius: var(--r-card);
+  background: #000;
 }

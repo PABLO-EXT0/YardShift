@@ -8,9 +8,28 @@ use yardshift_sync::{SyncServerConfig, SyncState, DEFAULT_SYNC_PORT};
 
 use crate::state::{default_device_name, AppState};
 
+/// Best-effort detection of the LAN IPv4 address used for outbound traffic.
+/// No packets are sent; connecting a UDP socket only selects a route.
+fn detect_lan_ip() -> Option<std::net::IpAddr> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("1.1.1.1:80").ok()?;
+    let ip = socket.local_addr().ok()?.ip();
+    match ip {
+        std::net::IpAddr::V4(v4) if !v4.is_loopback() && !v4.is_unspecified() => Some(ip),
+        _ => None,
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut builder = tauri::Builder::default();
+
+    builder = builder.plugin(tauri_plugin_clipboard_manager::init());
+
+    #[cfg(target_os = "android")]
+    {
+        builder = builder.plugin(tauri_plugin_yardshift_android::init());
+    }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
@@ -56,7 +75,10 @@ pub fn run() {
                 match server_res {
                     Ok(handle) => {
                         let port = handle.local_addr.port();
-                        let endpoint_url = format!("http://127.0.0.1:{port}");
+                        let endpoint_url = match detect_lan_ip() {
+                            Some(ip) => format!("http://{ip}:{port}"),
+                            None => format!("http://127.0.0.1:{port}"),
+                        };
                         if let Ok(mut meta) = managed.lock_sync_meta() {
                             meta.running = true;
                             meta.local_port = Some(port);

@@ -192,3 +192,51 @@ describe('row reordering and selection', () => {
     selectRow(null);
   });
 });
+
+describe('fleet sorting and unavailable filter', () => {
+  const mk = (
+    id: string,
+    make: string,
+    is_sleeper: boolean,
+    status: 'Active' | 'OnHold' | 'Down',
+    flagged = false,
+    note = ''
+  ) => ({ id, make, is_sleeper, tags: [], status, flagged, note, updated_rev: 1 });
+  const fleet = {
+    A1: mk('A1', 'Volvo', true, 'Active', true, 'x'),
+    B2: mk('B2', 'Freightliner', false, 'OnHold'),
+    C3: mk('C3', 'Kenworth', false, 'Down', false, 'noted'),
+    D4: mk('D4', 'Peterbilt', true, 'OnHold', true),
+    E5: mk('E5', 'Mack', false, 'Active'),
+  };
+  const ids = (key: Parameters<typeof filterFleetTrucks>[3], dir: 'asc' | 'desc') =>
+    filterFleetTrucks(fleet, 'all', '', key, dir).map((t) => t.id);
+
+  it('pins OnHold trucks at the top for every key and direction', () => {
+    for (const key of ['id', 'make', 'cab', 'status', 'flags'] as const) {
+      for (const dir of ['asc', 'desc'] as const) {
+        const out = filterFleetTrucks(fleet, 'all', '', key, dir);
+        expect(out.slice(0, 2).every((t) => t.status === 'OnHold')).toBe(true);
+        expect(out.slice(2).some((t) => t.status === 'OnHold')).toBe(false);
+      }
+    }
+  });
+
+  it('sorts by id, make, cab, status and flags', () => {
+    expect(ids('id', 'asc')).toEqual(['B2', 'D4', 'A1', 'C3', 'E5']);
+    expect(ids('id', 'desc')).toEqual(['D4', 'B2', 'E5', 'C3', 'A1']);
+    expect(ids('make', 'asc')).toEqual(['B2', 'D4', 'C3', 'E5', 'A1']);
+    expect(ids('make', 'desc')).toEqual(['D4', 'B2', 'A1', 'E5', 'C3']);
+    expect(ids('cab', 'asc')).toEqual(['D4', 'B2', 'A1', 'C3', 'E5']);
+    expect(ids('cab', 'desc')).toEqual(['B2', 'D4', 'C3', 'E5', 'A1']);
+    expect(ids('status', 'asc')).toEqual(['B2', 'D4', 'C3', 'A1', 'E5']);
+    expect(ids('status', 'desc')).toEqual(['B2', 'D4', 'A1', 'E5', 'C3']);
+    expect(ids('flags', 'asc')).toEqual(['B2', 'D4', 'E5', 'C3', 'A1']);
+    expect(ids('flags', 'desc')).toEqual(['D4', 'B2', 'A1', 'C3', 'E5']);
+  });
+
+  it('unavailable filter returns OnHold and Down only', () => {
+    const out = filterFleetTrucks(fleet, 'unavailable', '').map((t) => t.id);
+    expect(out.sort()).toEqual(['B2', 'C3', 'D4']);
+  });
+});
