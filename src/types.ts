@@ -1,0 +1,287 @@
+// YardShift domain & IPC types — aligned with crates/yardshift-core and crates/yardshift-sync
+
+export type TruckStatus = 'Active' | 'OnHold' | 'Down';
+
+export interface Truck {
+  id: string;
+  make: string;
+  is_sleeper: boolean;
+  tags: string[];
+  status: TruckStatus;
+  flagged: boolean;
+  note: string;
+  updated_rev: number;
+}
+
+export interface DriverRule {
+  driver_name: string;
+  allowed_makes: string[];
+  preferred_unit: string | null;
+  exclude_prefixes: string[];
+  exclude_sleeper_on_primary: boolean;
+  priority_rank: number;
+}
+
+export interface DispatchSettings {
+  primary_tour_label: string;
+  priority_tour_label: string;
+  priority_tour_match_regex: string;
+  priority_requires_sleeper: boolean;
+  preferred_priority_tag_or_prefix: string;
+  sleeper_reserve_count: number;
+  issue_flag_label: string;
+  reuse_hour_pairs: Array<[number, number]>;
+  retention_days: number;
+  driver_rules: DriverRule[];
+}
+
+export interface AssignmentRow {
+  name: string;
+  truck: string;
+  time: string;
+  cycle: string;
+  route: string;
+  priority_tour: boolean;
+  locked: boolean;
+  exception_stamp: string;
+}
+
+export interface DaySchedule {
+  rows: AssignmentRow[];
+  updated_rev: number;
+  updated_at: string;
+}
+
+export interface FleetData {
+  schema_version: number;
+  revision: number;
+  updated_by: string;
+  updated_at: string;
+  settings: DispatchSettings;
+  fleet: Record<string, Truck>;
+  days: Record<string, DaySchedule>;
+  issues_updated_at: string;
+}
+
+export type IssueSeverity = 'Error' | 'Warning' | 'Info';
+
+export interface RowIssue {
+  severity: IssueSeverity;
+  code: string;
+  message: string;
+}
+
+export type PasteMode = 'table' | 'names' | 'trucks' | 'refresh';
+
+export interface BoardSnapshot {
+  date: string;
+  data: FleetData;
+  rows: AssignmentRow[];
+  issues: RowIssue[][];
+  spares: string[];
+  spare_sleepers: number;
+  can_undo: boolean;
+  preview_mode: boolean;
+}
+
+export interface MutationResult {
+  data: FleetData;
+  issues: RowIssue[][];
+  spares: string[];
+  spare_sleepers: number;
+  can_undo: boolean;
+  message: string;
+  changes?: string[];
+}
+
+// ── Tauri IPC Request Payloads ───────────────────────────────────────────────
+
+export interface AddAssignmentRowInput {
+  date: string;
+  row: Partial<AssignmentRow>;
+  index?: number;
+}
+
+export interface UpdateAssignmentRowInput {
+  date: string;
+  row_index: number;
+  patch: Partial<AssignmentRow>;
+  confirm_exception?: boolean;
+}
+
+export interface DeleteAssignmentRowInput {
+  date: string;
+  row_index: number;
+}
+
+export interface SwapOrReplaceInput {
+  date: string;
+  target_row: number;
+  source_row?: number | null;
+  truck_id?: string | null;
+  force?: boolean;
+}
+
+export interface AutoAssignInput {
+  date: string;
+  fill_empty_only?: boolean;
+}
+
+export interface ParseAndApplySheetInput {
+  date: string;
+  mode: PasteMode;
+  text: string;
+}
+
+export interface ImportIssuesInput {
+  text: string;
+}
+
+export interface BulkSetTruckStatusInput {
+  truck_ids: string[];
+  status: TruckStatus;
+  flagged?: boolean | null;
+  note?: string | null;
+}
+
+export interface UpsertTruckInput {
+  truck: Truck;
+}
+
+export interface DeleteTruckInput {
+  truck_id: string;
+}
+
+export interface UpdateSettingsInput {
+  settings: DispatchSettings;
+}
+
+export interface CopyTrucksInput {
+  date: string;
+}
+
+export interface CopySparesInput {
+  date: string;
+}
+
+export interface RestoreBackupInput {
+  name: string;
+}
+
+export interface ImportLegacyV05Input {
+  json: string;
+}
+
+export interface SpareChoicesInput {
+  date: string;
+  row_index: number;
+}
+
+// ── Sync & Pairing (aligned with crates/yardshift-sync) ──────────────────────
+
+export interface PairingOffer {
+  version: number;
+  device_id: string;
+  device_name: string;
+  endpoint_url: string;
+  tailscale_hint: string | null;
+  pubkey_b64: string;
+  one_time_token: string;
+  confirm_code_6digit: string;
+  expires_at_unix: number;
+}
+
+export interface PeerRecord {
+  device_id: string;
+  name: string;
+  pubkey_b64: string;
+  endpoint_url: string;
+  last_synced_at: string | null;
+}
+
+export interface MergeSummary {
+  changed: boolean;
+  trucks_added: number;
+  trucks_updated: number;
+  days_added: number;
+  days_updated: number;
+  settings_updated: boolean;
+  new_revision: number;
+}
+
+export interface SyncStatus {
+  enabled: boolean;
+  running: boolean;
+  device_id: string;
+  device_name: string;
+  endpoint_url: string;
+  port: number | null;
+  tailscale_ip: string | null;
+  peers: PeerRecord[];
+  last_error: string | null;
+  last_synced_at: string | null;
+}
+
+export interface SyncPairInput {
+  qr_json: string;
+  device_name?: string;
+}
+
+export interface SyncUnpairInput {
+  device_id: string;
+}
+
+export interface SyncNowInput {
+  device_id?: string;
+}
+
+// ── Updates ──────────────────────────────────────────────────────────────────
+
+export interface UpdateInfo {
+  available: boolean;
+  current_version: string;
+  latest_version: string | null;
+  notes: string | null;
+  published_at: string | null;
+  download_url: string | null;
+}
+
+export interface UpdateInstallResult {
+  started: boolean;
+  message: string;
+}
+
+// ── UI Motion & State Types ──────────────────────────────────────────────────
+
+export type ViewId = 'board' | 'fleet' | 'rules' | 'sync';
+
+export interface DragPillState {
+  x: number;
+  y: number;
+  label: string;
+  sublabel?: string;
+  valid?: boolean;
+}
+
+export interface RectBox {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export interface Point2D {
+  x: number;
+  y: number;
+}
+
+export interface UiPreferences {
+  reduced_motion: boolean;
+  last_view: ViewId;
+}
+
+declare global {
+  interface Window {
+    __TAURI_INTERNALS__?: Record<string, unknown>;
+  }
+}

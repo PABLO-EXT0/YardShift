@@ -1,0 +1,1091 @@
+use std::fs;
+use std::path::Path;
+
+use chrono::NaiveDate;
+use serde::Serialize;
+use tauri::{AppHandle, State};
+use yardshift_core::{
+    can_reuse_pair, check_truck_eligibility, format_copy_trucks, format_spare_list, free_spares,
+    import_legacy_v05_json, list_backups as core_list_backups, parse_issue_report, parse_sheet,
+    plan_assignments, restore_backup as core_restore_backup, spare_choices as core_spare_choices,
+    validate_issues, AssignmentRow, DaySchedule, DispatchSettings, FleetData, IssueSeverity,
+    PasteMode, RowIssue, Truck, TruckStatus,
+};
+use yardshift_sync::{MergeSummary, PairingOffer, PeerRecord, SyncClient};
+
+use crate::state::{default_legacy_v05_path, has_legacy_v05_file, AppState};
+use crate::updater::{self, UpdateInfo, UpdateInstallResult};
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LoadStateResponse {
+    pub data: FleetData,
+    pub data_dir: String,
+    pub platform: String,
+    pub version: String,
+    pub has_legacy_v05: bool,
+    pub can_undo: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DayViewCounts {
+    pub total_rows: usize,
+    pub assigned: usize,
+    pub unassigned: usize,
+    pub errors: usize,
+    pub warnings: usize,
+    pub spare_total: usize,
+    pub spare_sleepers: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DayViewResponse {
+    pub date: String,
+    pub rows: Vec<AssignmentRow>,
+    pub issues: Vec<Vec<RowIssue>>,
+    pub free_spares: Vec<String>,
+    pub counts: DayViewCounts,
+    pub can_undo: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SwapOrReplaceResult {
+    pub applied: bool,
+    pub needs_confirmation: bool,
+    pub confirmation_kind: Option<String>,
+    pub reason: Option<String>,
+    pub message: String,
+    pub day: DayViewResponse,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ImportIssuesResult {
+    pub data: FleetData,
+    pub changes: Vec<String>,
+    pub can_undo: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SyncStatusResponse {
+    pub running: bool,
+    pub device_id: String,
+    pub device_name: String,
+    pub endpoint_url: String,
+    pub port: Option<u16>,
+    pub tailscale_ip: Option<String>,
+    pub peers: Vec<PeerRecord>,
+    pub last_error: Option<String>,
+    pub last_synced_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SyncNowResponse {
+    pub summaries: Vec<(String, MergeSummary)>,
+    pub data: FleetData,
+    pub message: String,
+}
+
+fn validate_date(date: &str) -> Result<NaiveDate, String> {
+    NaiveDate::parse_from_str(date.trim(), "%Y-%m-%d")
+        .map_err(|_| format!("Invalid date '{date}'. Expected YYYY-MM-DD."))
+}
+
+fn previous_day_rows(data: &FleetData, date: NaiveDate) -> Vec<AssignmentRow> {
+    let prev_key = (date - chrono::Duration::days(1))
+        .format("%Y-%m-%d")
+        .to_string();
+    data.days
+        .get(&prev_key)
+        .map(|d| d.rows.clone())
+        .unwrap_or_default()
+}
+
+fn build_day_view(date: &str, data: &FleetData, can_undo: bool) -> DayViewResponse {
+    let rows = data
+        .days
+        .get(date)
+        .map(|d| d.rows.clone())
+        .unwrap_or_default();
+    let issues = validate_issues(&rows, &data.fleet, &data.settings);
+    let spares = free_spares(&rows, &data.fleet);
+    let spare_sleepers = spares
+        .iter()
+        .filter(|id| data.fleet.get(*id).map(|t| t.is_sleeper).unwrap_or(false))
+        .count();
+
+    let mut assigned = 0usize;
+    let mut unassigned = 0usize;
+    for r in &rows {
+        if r.is_active() {
+            if r.truck.trim().is_empty() {
+                unassigned += 1;
+            } else {
+                assigned += 1;
+            }
+        }
+    }
+
+    let mut errors = 0usize;
+    let mut warnings = 0usize;
+    for row_issues in &issues {
+        for issue in row_issues {
+            match issue.severity {
+                IssueSeverity::Error => errors += 1,
+                IssueSeverity::Warning => warnings += 1,
+                IssueSeverity::Info => {}
+            }
+        }
+    }
+
+    let counts = DayViewCounts {
+        total_rows: rows.len(),
+        assigned,
+        unassigned,
+        errors,
+        warnings,
+        spare_total: spares.len(),
+        spare_sleepers,
+    };
+
+    DayViewResponse {
+        date: date.to_string(),
+        rows,
+        issues,
+        free_spares: spares,
+        counts,
+        can_undo,
+    }
+}
+
+fn touch_day(day: &mut DaySchedule, new_rev: u64) {
+    day.updated_rev = new_rev;
+    day.updated_at = chrono::Utc::now().to_rfc3339();
+}
+
+fn normalize_row(mut row: AssignmentRow, settings: &DispatchSettings) -> AssignmentRow {
+    row.truck = row.truck.trim().to_uppercase();
+    row.priority_tour = row.priority_tour || settings.is_priority_tour(&row.route);
+    row
+}
+
+fn parse_mode(mode: &str) -> Result<PasteMode, String> {
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "table" => Ok(PasteMode::Table),
+        "names" => Ok(PasteMode::Names),
+        "trucks" => Ok(PasteMode::Trucks),
+        "refresh" => Ok(PasteMode::Refresh),
+        other => Err(format!(
+            "Unknown paste mode '{other}'. Expected table, names, trucks, or refresh."
+        )),
+    }
+}
+
+#[tauri::command]
+pub fn load_state(app: AppHandle, state: State<'_, AppState>) -> Result<LoadStateResponse, String> {
+    let inner = state.lock_inner()?;
+    Ok(LoadStateResponse {
+        data: inner.data.clone(),
+        data_dir: state.data_dir.display().to_string(),
+        platform: std::env::consts::OS.to_string(),
+        version: app.package_info().version.to_string(),
+        has_legacy_v05: has_legacy_v05_file(),
+        can_undo: !inner.undo_stack.is_empty(),
+    })
+}
+
+#[tauri::command]
+pub fn get_day_view(state: State<'_, AppState>, date: String) -> Result<DayViewResponse, String> {
+    validate_date(&date)?;
+    let inner = state.lock_inner()?;
+    Ok(build_day_view(
+        date.trim(),
+        &inner.data,
+        !inner.undo_stack.is_empty(),
+    ))
+}
+
+#[tauri::command]
+pub async fn save_settings(
+    state: State<'_, AppState>,
+    settings: DispatchSettings,
+) -> Result<FleetData, String> {
+    let latest = {
+        let mut inner = state.lock_inner()?;
+        AppState::push_undo(&mut inner);
+        let device_id = inner.identity.device_id().to_string();
+        inner.data.settings = settings;
+        AppState::bump_revision(&mut inner.data, &device_id);
+        state.persist_data(&mut inner.data)?;
+        inner.data.clone()
+    };
+    state.sync_data_to_server(latest.clone()).await;
+    Ok(latest)
+}
+
+#[tauri::command]
+pub async fn add_assignment_row(
+    state: State<'_, AppState>,
+    date: String,
+    row: AssignmentRow,
+    insert_index: Option<usize>,
+) -> Result<DayViewResponse, String> {
+    validate_date(&date)?;
+    let date_key = date.trim().to_string();
+    let (latest, view) = {
+        let mut inner = state.lock_inner()?;
+        AppState::push_undo(&mut inner);
+        let device_id = inner.identity.device_id().to_string();
+        let row = normalize_row(row, &inner.data.settings);
+        let new_rev = inner.data.revision.saturating_add(1);
+        let day = inner.data.days.entry(date_key.clone()).or_default();
+        let idx = insert_index.unwrap_or(day.rows.len()).min(day.rows.len());
+        day.rows.insert(idx, row);
+        touch_day(day, new_rev);
+        AppState::bump_revision(&mut inner.data, &device_id);
+        state.persist_data(&mut inner.data)?;
+        let view = build_day_view(&date_key, &inner.data, !inner.undo_stack.is_empty());
+        (inner.data.clone(), view)
+    };
+    state.sync_data_to_server(latest).await;
+    Ok(view)
+}
+
+#[tauri::command]
+pub async fn update_assignment_row(
+    state: State<'_, AppState>,
+    date: String,
+    index: usize,
+    row: AssignmentRow,
+) -> Result<DayViewResponse, String> {
+    validate_date(&date)?;
+    let date_key = date.trim().to_string();
+    let (latest, view) = {
+        let mut inner = state.lock_inner()?;
+        let row_count = inner
+            .data
+            .days
+            .get(&date_key)
+            .map(|d| d.rows.len())
+            .unwrap_or(0);
+        if index >= row_count {
+            return Err(format!("Row index {index} out of range (len {row_count})."));
+        }
+        AppState::push_undo(&mut inner);
+        let device_id = inner.identity.device_id().to_string();
+        let row = normalize_row(row, &inner.data.settings);
+        let new_rev = inner.data.revision.saturating_add(1);
+        if let Some(day) = inner.data.days.get_mut(&date_key) {
+            day.rows[index] = row;
+            touch_day(day, new_rev);
+        }
+        AppState::bump_revision(&mut inner.data, &device_id);
+        state.persist_data(&mut inner.data)?;
+        let view = build_day_view(&date_key, &inner.data, !inner.undo_stack.is_empty());
+        (inner.data.clone(), view)
+    };
+    state.sync_data_to_server(latest).await;
+    Ok(view)
+}
+
+#[tauri::command]
+pub async fn delete_assignment_row(
+    state: State<'_, AppState>,
+    date: String,
+    index: usize,
+) -> Result<DayViewResponse, String> {
+    validate_date(&date)?;
+    let date_key = date.trim().to_string();
+    let (latest, view) = {
+        let mut inner = state.lock_inner()?;
+        let row_count = inner
+            .data
+            .days
+            .get(&date_key)
+            .map(|d| d.rows.len())
+            .unwrap_or(0);
+        if index >= row_count {
+            return Err(format!("Row index {index} out of range (len {row_count})."));
+        }
+        AppState::push_undo(&mut inner);
+        let device_id = inner.identity.device_id().to_string();
+        let new_rev = inner.data.revision.saturating_add(1);
+        if let Some(day) = inner.data.days.get_mut(&date_key) {
+            day.rows.remove(index);
+            touch_day(day, new_rev);
+        }
+        AppState::bump_revision(&mut inner.data, &device_id);
+        state.persist_data(&mut inner.data)?;
+        let view = build_day_view(&date_key, &inner.data, !inner.undo_stack.is_empty());
+        (inner.data.clone(), view)
+    };
+    state.sync_data_to_server(latest).await;
+    Ok(view)
+}
+
+#[tauri::command]
+pub async fn swap_or_replace(
+    state: State<'_, AppState>,
+    date: String,
+    target_row_index: usize,
+    unit_id: String,
+    source_row_index: Option<usize>,
+    allow_exception: bool,
+) -> Result<SwapOrReplaceResult, String> {
+    validate_date(&date)?;
+    let date_key = date.trim().to_string();
+    let normalized_unit = unit_id.trim().to_uppercase();
+
+    let result = {
+        let mut inner = state.lock_inner()?;
+        let Some(day_ref) = inner.data.days.get(&date_key) else {
+            return Err(format!("No schedule found for {date_key}."));
+        };
+        if target_row_index >= day_ref.rows.len() {
+            return Err(format!("Target row index {target_row_index} out of range."));
+        }
+        if let Some(src_idx) = source_row_index {
+            if src_idx >= day_ref.rows.len() {
+                return Err(format!("Source row index {src_idx} out of range."));
+            }
+        }
+
+        let target_row = day_ref.rows[target_row_index].clone();
+        let current_target_unit = target_row.truck.trim().to_uppercase();
+
+        if !normalized_unit.is_empty() {
+            if let Some(issue) = check_truck_eligibility(
+                &target_row,
+                &normalized_unit,
+                &inner.data.fleet,
+                &inner.data.settings,
+                false,
+            ) {
+                if issue.code == "sleeper_required" {
+                    if !allow_exception {
+                        let view =
+                            build_day_view(&date_key, &inner.data, !inner.undo_stack.is_empty());
+                        return Ok(SwapOrReplaceResult {
+                            applied: false,
+                            needs_confirmation: true,
+                            confirmation_kind: Some("priority_day_cab_exception".to_string()),
+                            reason: Some(issue.message.clone()),
+                            message: format!(
+                                "{normalized_unit} is a day cab on a {} row. Confirm to allow this exception.",
+                                inner.data.settings.priority_tour_label
+                            ),
+                            day: view,
+                        });
+                    }
+                } else {
+                    return Err(format!("{normalized_unit}: {}", issue.message));
+                }
+            }
+
+            // Check duplicate assignment when not swapping out the same source row.
+            let dup_indices: Vec<usize> = day_ref
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(idx, r)| {
+                    *idx != target_row_index
+                        && Some(*idx) != source_row_index
+                        && r.truck.trim().eq_ignore_ascii_case(&normalized_unit)
+                })
+                .map(|(idx, _)| idx)
+                .collect();
+
+            if !dup_indices.is_empty() && !allow_exception {
+                let reuse_ok = dup_indices.len() == 1
+                    && can_reuse_pair(
+                        &day_ref.rows[dup_indices[0]],
+                        &target_row,
+                        &inner.data.settings,
+                    );
+                let kind = if reuse_ok {
+                    "duplicate_reuse_window"
+                } else {
+                    "duplicate_unit"
+                };
+                let reason = if reuse_ok {
+                    "Unit is already assigned in a compatible reuse window."
+                } else {
+                    "Unit is already assigned to another row."
+                };
+                let view = build_day_view(&date_key, &inner.data, !inner.undo_stack.is_empty());
+                return Ok(SwapOrReplaceResult {
+                    applied: false,
+                    needs_confirmation: true,
+                    confirmation_kind: Some(kind.to_string()),
+                    reason: Some(reason.to_string()),
+                    message: format!(
+                        "{normalized_unit} is already assigned on row {}. Confirm to duplicate.",
+                        dup_indices[0] + 1
+                    ),
+                    day: view,
+                });
+            }
+        }
+
+        AppState::push_undo(&mut inner);
+        let device_id = inner.identity.device_id().to_string();
+        let new_rev = inner.data.revision.saturating_add(1);
+        let settings_clone = inner.data.settings.clone();
+        let fleet_clone = inner.data.fleet.clone();
+
+        if let Some(day) = inner.data.days.get_mut(&date_key) {
+            day.rows[target_row_index].truck = normalized_unit.clone();
+            if let Some(src_idx) = source_row_index {
+                if src_idx != target_row_index {
+                    day.rows[src_idx].truck = current_target_unit;
+                    day.rows[src_idx].exception_stamp.clear();
+                }
+            }
+            if allow_exception
+                && !normalized_unit.is_empty()
+                && check_truck_eligibility(
+                    &day.rows[target_row_index],
+                    &normalized_unit,
+                    &fleet_clone,
+                    &settings_clone,
+                    false,
+                )
+                .is_some_and(|i| i.code == "sleeper_required")
+            {
+                day.rows[target_row_index].exception_stamp = day.rows[target_row_index].stamp();
+            } else {
+                day.rows[target_row_index].exception_stamp.clear();
+            }
+            touch_day(day, new_rev);
+        }
+
+        AppState::bump_revision(&mut inner.data, &device_id);
+        state.persist_data(&mut inner.data)?;
+        let view = build_day_view(&date_key, &inner.data, !inner.undo_stack.is_empty());
+        (
+            inner.data.clone(),
+            SwapOrReplaceResult {
+                applied: true,
+                needs_confirmation: false,
+                confirmation_kind: None,
+                reason: None,
+                message: if source_row_index.is_some() {
+                    "Rows swapped.".to_string()
+                } else {
+                    format!("Assigned {normalized_unit}.")
+                },
+                day: view,
+            },
+        )
+    };
+
+    state.sync_data_to_server(result.0).await;
+    Ok(result.1)
+}
+
+#[tauri::command]
+pub fn spare_choices(
+    state: State<'_, AppState>,
+    date: String,
+    row_index: usize,
+) -> Result<Vec<String>, String> {
+    validate_date(&date)?;
+    let inner = state.lock_inner()?;
+    let Some(day) = inner.data.days.get(date.trim()) else {
+        return Ok(Vec::new());
+    };
+    Ok(core_spare_choices(
+        row_index,
+        &day.rows,
+        &inner.data.fleet,
+        &inner.data.settings,
+    ))
+}
+
+#[tauri::command]
+pub async fn auto_assign(
+    state: State<'_, AppState>,
+    date: String,
+    fill_gaps: bool,
+) -> Result<DayViewResponse, String> {
+    let parsed_date = validate_date(&date)?;
+    let date_key = date.trim().to_string();
+    let (latest, view) = {
+        let mut inner = state.lock_inner()?;
+        let existing = inner
+            .data
+            .days
+            .get(&date_key)
+            .map(|d| d.rows.clone())
+            .unwrap_or_default();
+        if existing.is_empty() {
+            return Err(format!("No rows to assign for {date_key}."));
+        }
+        let yesterday = previous_day_rows(&inner.data, parsed_date);
+        let assigned = plan_assignments(
+            &existing,
+            &inner.data.fleet,
+            &yesterday,
+            &inner.data.settings,
+            fill_gaps,
+        );
+
+        AppState::push_undo(&mut inner);
+        let device_id = inner.identity.device_id().to_string();
+        let new_rev = inner.data.revision.saturating_add(1);
+        let day = inner.data.days.entry(date_key.clone()).or_default();
+        day.rows = assigned;
+        touch_day(day, new_rev);
+        AppState::bump_revision(&mut inner.data, &device_id);
+        state.persist_data(&mut inner.data)?;
+        let view = build_day_view(&date_key, &inner.data, !inner.undo_stack.is_empty());
+        (inner.data.clone(), view)
+    };
+    state.sync_data_to_server(latest).await;
+    Ok(view)
+}
+
+#[tauri::command]
+pub async fn parse_and_apply_sheet(
+    state: State<'_, AppState>,
+    date: String,
+    text: String,
+    mode: String,
+) -> Result<DayViewResponse, String> {
+    validate_date(&date)?;
+    let paste_mode = parse_mode(&mode)?;
+    let date_key = date.trim().to_string();
+    let (latest, view) = {
+        let mut inner = state.lock_inner()?;
+        let existing = inner
+            .data
+            .days
+            .get(&date_key)
+            .map(|d| d.rows.clone())
+            .unwrap_or_default();
+        let parsed = parse_sheet(&text, paste_mode, &existing, &inner.data.settings)
+            .map_err(|e| e.to_string())?;
+
+        AppState::push_undo(&mut inner);
+        let device_id = inner.identity.device_id().to_string();
+        let new_rev = inner.data.revision.saturating_add(1);
+        let day = inner.data.days.entry(date_key.clone()).or_default();
+        day.rows = parsed;
+        touch_day(day, new_rev);
+        AppState::bump_revision(&mut inner.data, &device_id);
+        state.persist_data(&mut inner.data)?;
+        let view = build_day_view(&date_key, &inner.data, !inner.undo_stack.is_empty());
+        (inner.data.clone(), view)
+    };
+    state.sync_data_to_server(latest).await;
+    Ok(view)
+}
+
+#[tauri::command]
+pub async fn import_issues(
+    state: State<'_, AppState>,
+    text: String,
+) -> Result<ImportIssuesResult, String> {
+    let (latest, changes, can_undo) = {
+        let mut inner = state.lock_inner()?;
+        let (updated_fleet, changes) =
+            parse_issue_report(&text, &inner.data.fleet, &inner.data.settings)
+                .map_err(|e| e.to_string())?;
+
+        AppState::push_undo(&mut inner);
+        let device_id = inner.identity.device_id().to_string();
+        let new_rev = inner.data.revision.saturating_add(1);
+
+        let mut fleet = updated_fleet;
+        for (id, truck) in fleet.iter_mut() {
+            let changed = inner
+                .data
+                .fleet
+                .get(id)
+                .map(|old| old != truck)
+                .unwrap_or(true);
+            if changed {
+                truck.updated_rev = new_rev;
+            }
+        }
+        inner.data.fleet = fleet;
+        inner.data.issues_updated_at = chrono::Utc::now().to_rfc3339();
+        AppState::bump_revision(&mut inner.data, &device_id);
+        state.persist_data(&mut inner.data)?;
+        (inner.data.clone(), changes, !inner.undo_stack.is_empty())
+    };
+    state.sync_data_to_server(latest.clone()).await;
+    Ok(ImportIssuesResult {
+        data: latest,
+        changes,
+        can_undo,
+    })
+}
+
+#[tauri::command]
+pub async fn upsert_truck(
+    state: State<'_, AppState>,
+    mut truck: Truck,
+) -> Result<FleetData, String> {
+    let id = truck.id.trim().to_uppercase();
+    if id.is_empty() {
+        return Err("Truck ID cannot be empty.".to_string());
+    }
+    truck.id = id.clone();
+    truck.make = truck.make.trim().to_string();
+
+    let latest = {
+        let mut inner = state.lock_inner()?;
+        AppState::push_undo(&mut inner);
+        let device_id = inner.identity.device_id().to_string();
+        let new_rev = inner.data.revision.saturating_add(1);
+        truck.updated_rev = new_rev;
+        inner.data.fleet.insert(id, truck);
+        AppState::bump_revision(&mut inner.data, &device_id);
+        state.persist_data(&mut inner.data)?;
+        inner.data.clone()
+    };
+    state.sync_data_to_server(latest.clone()).await;
+    Ok(latest)
+}
+
+#[tauri::command]
+pub async fn bulk_add_trucks(
+    state: State<'_, AppState>,
+    trucks: Vec<Truck>,
+) -> Result<FleetData, String> {
+    if trucks.is_empty() {
+        return Err("No trucks provided.".to_string());
+    }
+    let latest = {
+        let mut inner = state.lock_inner()?;
+        AppState::push_undo(&mut inner);
+        let device_id = inner.identity.device_id().to_string();
+        let new_rev = inner.data.revision.saturating_add(1);
+        for mut truck in trucks {
+            let id = truck.id.trim().to_uppercase();
+            if id.is_empty() {
+                continue;
+            }
+            truck.id = id.clone();
+            truck.make = truck.make.trim().to_string();
+            truck.updated_rev = new_rev;
+            inner.data.fleet.insert(id, truck);
+        }
+        AppState::bump_revision(&mut inner.data, &device_id);
+        state.persist_data(&mut inner.data)?;
+        inner.data.clone()
+    };
+    state.sync_data_to_server(latest.clone()).await;
+    Ok(latest)
+}
+
+#[tauri::command]
+pub async fn bulk_set_truck_status(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+    status: TruckStatus,
+    note: String,
+) -> Result<FleetData, String> {
+    if ids.is_empty() {
+        return Err("Select at least one truck.".to_string());
+    }
+    let latest = {
+        let mut inner = state.lock_inner()?;
+        AppState::push_undo(&mut inner);
+        let device_id = inner.identity.device_id().to_string();
+        let new_rev = inner.data.revision.saturating_add(1);
+        for raw_id in ids {
+            let id = raw_id.trim().to_uppercase();
+            if let Some(truck) = inner.data.fleet.get_mut(&id) {
+                truck.status = status;
+                truck.note = note.trim().to_string();
+                truck.updated_rev = new_rev;
+            }
+        }
+        AppState::bump_revision(&mut inner.data, &device_id);
+        state.persist_data(&mut inner.data)?;
+        inner.data.clone()
+    };
+    state.sync_data_to_server(latest.clone()).await;
+    Ok(latest)
+}
+
+#[tauri::command]
+pub async fn delete_truck(state: State<'_, AppState>, id: String) -> Result<FleetData, String> {
+    let key = id.trim().to_uppercase();
+    let latest = {
+        let mut inner = state.lock_inner()?;
+        if !inner.data.fleet.contains_key(&key) {
+            return Err(format!("Truck '{key}' not found."));
+        }
+        AppState::push_undo(&mut inner);
+        let device_id = inner.identity.device_id().to_string();
+        inner.data.fleet.remove(&key);
+        AppState::bump_revision(&mut inner.data, &device_id);
+        state.persist_data(&mut inner.data)?;
+        inner.data.clone()
+    };
+    state.sync_data_to_server(latest.clone()).await;
+    Ok(latest)
+}
+
+#[tauri::command]
+pub fn copy_trucks(state: State<'_, AppState>, date: String) -> Result<String, String> {
+    validate_date(&date)?;
+    let inner = state.lock_inner()?;
+    let rows = inner
+        .data
+        .days
+        .get(date.trim())
+        .map(|d| d.rows.as_slice())
+        .unwrap_or(&[]);
+    Ok(format_copy_trucks(rows))
+}
+
+#[tauri::command]
+pub fn copy_spares(state: State<'_, AppState>, date: String) -> Result<String, String> {
+    validate_date(&date)?;
+    let inner = state.lock_inner()?;
+    let rows = inner
+        .data
+        .days
+        .get(date.trim())
+        .map(|d| d.rows.as_slice())
+        .unwrap_or(&[]);
+    Ok(format_spare_list(
+        &inner.data.fleet,
+        rows,
+        &inner.data.settings,
+    ))
+}
+
+#[tauri::command]
+pub async fn undo(state: State<'_, AppState>) -> Result<LoadStateResponse, String> {
+    let (latest, can_undo) = {
+        let mut inner = state.lock_inner()?;
+        let Some(prev) = inner.undo_stack.pop() else {
+            return Err("Nothing to undo.".to_string());
+        };
+        inner.data = prev;
+        let device_id = inner.identity.device_id().to_string();
+        AppState::bump_revision(&mut inner.data, &device_id);
+        state.persist_data(&mut inner.data)?;
+        (inner.data.clone(), !inner.undo_stack.is_empty())
+    };
+    state.sync_data_to_server(latest.clone()).await;
+    Ok(LoadStateResponse {
+        data: latest,
+        data_dir: state.data_dir.display().to_string(),
+        platform: std::env::consts::OS.to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        has_legacy_v05: has_legacy_v05_file(),
+        can_undo,
+    })
+}
+
+#[tauri::command]
+pub fn list_backups(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    core_list_backups(&state.data_path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn restore_backup(state: State<'_, AppState>, name: String) -> Result<FleetData, String> {
+    let latest = {
+        let mut inner = state.lock_inner()?;
+        AppState::push_undo(&mut inner);
+        let restored =
+            core_restore_backup(&state.data_path, name.trim()).map_err(|e| e.to_string())?;
+        inner.data = restored;
+        inner.data.clone()
+    };
+    state.sync_data_to_server(latest.clone()).await;
+    Ok(latest)
+}
+
+/// Strictly read-only import from a legacy v0.5 JSON string or file path.
+/// If `json_or_path` is `None`, reads `~/.local/share/yardshift/fleet.json` without modifying it.
+#[tauri::command]
+pub async fn import_legacy_v05(
+    state: State<'_, AppState>,
+    json_or_path: Option<String>,
+) -> Result<FleetData, String> {
+    let raw_json = match json_or_path {
+        Some(input) if input.trim_start().starts_with('{') => input,
+        Some(path_str) => {
+            let path = Path::new(path_str.trim());
+            fs::read_to_string(path)
+                .map_err(|e| format!("Failed to read '{}': {e}", path.display()))?
+        }
+        None => {
+            let path = default_legacy_v05_path()
+                .ok_or_else(|| "Could not locate legacy v0.5 fleet.json path.".to_string())?;
+            fs::read_to_string(&path)
+                .map_err(|e| format!("Failed to read legacy '{}': {e}", path.display()))?
+        }
+    };
+
+    let mut imported = import_legacy_v05_json(&raw_json).map_err(|e| e.to_string())?;
+
+    let latest = {
+        let mut inner = state.lock_inner()?;
+        AppState::push_undo(&mut inner);
+        let device_id = inner.identity.device_id().to_string();
+        let next_rev = inner.data.revision.max(imported.revision).saturating_add(1);
+        imported.revision = next_rev;
+        imported.updated_by = device_id;
+        imported.updated_at = chrono::Utc::now().to_rfc3339();
+        state.persist_data(&mut imported)?;
+        inner.data = imported;
+        inner.data.clone()
+    };
+
+    state.sync_data_to_server(latest.clone()).await;
+    Ok(latest)
+}
+
+#[tauri::command]
+pub async fn sync_start_pairing(
+    state: State<'_, AppState>,
+    tailscale_hint: Option<String>,
+) -> Result<PairingOffer, String> {
+    let endpoint_url = {
+        let meta = state.lock_sync_meta()?;
+        if let Some(ts) = tailscale_hint
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let port = meta.local_port.unwrap_or(yardshift_sync::DEFAULT_SYNC_PORT);
+            if ts.starts_with("http://") || ts.starts_with("https://") {
+                ts.trim_end_matches('/').to_string()
+            } else {
+                format!("http://{ts}:{port}")
+            }
+        } else {
+            meta.endpoint_url.clone()
+        }
+    };
+
+    let session = {
+        let mut inner = state.lock_inner()?;
+        let session = yardshift_sync::PairingSession::new(
+            &inner.identity,
+            state.device_name.clone(),
+            endpoint_url,
+            tailscale_hint,
+        );
+        inner.pairing = Some(session.clone());
+        session
+    };
+
+    let offer = session.offer().clone();
+    state.install_pairing_on_server(session).await;
+    Ok(offer)
+}
+
+#[tauri::command]
+pub async fn sync_pair_with_offer(
+    state: State<'_, AppState>,
+    endpoint_url: String,
+    token: String,
+    device_name: String,
+    expected_pubkey_b64: Option<String>,
+    confirm_code_6digit: Option<String>,
+) -> Result<PeerRecord, String> {
+    let expected_pubkey = expected_pubkey_b64
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            "Pairing offer is missing host public key (expected_pubkey_b64)".to_string()
+        })?;
+    let confirm_code = confirm_code_6digit
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let (identity, local_endpoint, mut peers) = {
+        let inner = state.lock_inner()?;
+        let meta = state.lock_sync_meta()?;
+        (
+            inner.identity.clone(),
+            meta.endpoint_url.clone(),
+            inner.peers.clone(),
+        )
+    };
+
+    let label = if device_name.trim().is_empty() {
+        state.device_name.clone()
+    } else {
+        device_name.trim().to_string()
+    };
+
+    let client = SyncClient::new(identity, label, local_endpoint);
+    let record = client
+        .pair_with_offer(
+            endpoint_url.trim(),
+            token.trim(),
+            confirm_code,
+            expected_pubkey,
+            &mut peers,
+        )
+        .await
+        .map_err(|e| {
+            if let Ok(mut meta) = state.lock_sync_meta() {
+                meta.last_error = Some(e.to_string());
+            }
+            e.to_string()
+        })?;
+
+    {
+        let mut inner = state.lock_inner()?;
+        inner.peers = peers.clone();
+    }
+    state.sync_peers_to_server(peers).await;
+
+    if let Ok(mut meta) = state.lock_sync_meta() {
+        meta.last_error = None;
+    }
+
+    Ok(record)
+}
+
+#[tauri::command]
+pub async fn sync_now(
+    state: State<'_, AppState>,
+    peer_id: Option<String>,
+) -> Result<SyncNowResponse, String> {
+    let (identity, local_endpoint, targets, initial_data) = {
+        let inner = state.lock_inner()?;
+        let meta = state.lock_sync_meta()?;
+        let targets: Vec<PeerRecord> =
+            match peer_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(id) => match inner.peers.get(id) {
+                    Some(peer) => vec![peer.clone()],
+                    None => return Err(format!("Paired peer '{id}' not found.")),
+                },
+                None => inner.peers.list(),
+            };
+        (
+            inner.identity.clone(),
+            meta.endpoint_url.clone(),
+            targets,
+            inner.data.clone(),
+        )
+    };
+
+    if targets.is_empty() {
+        return Err("No paired devices to sync with.".to_string());
+    }
+
+    let client = SyncClient::new(identity, state.device_name.clone(), local_endpoint);
+    let mut current_data = initial_data.clone();
+    let mut summaries = Vec::new();
+    let mut backed_up = false;
+
+    for peer in targets {
+        let (merged, summary) = client.sync_once(&peer, &current_data).await.map_err(|e| {
+            if let Ok(mut meta) = state.lock_sync_meta() {
+                meta.last_error = Some(e.to_string());
+            }
+            format!("Sync with {} failed: {e}", peer.name)
+        })?;
+
+        if summary.changed {
+            if !backed_up {
+                // Always save an automatic rolling backup before applying any remote merge.
+                state.backup_before_sync(&initial_data)?;
+                backed_up = true;
+            }
+            current_data = merged;
+        }
+
+        let now_rfc3339 = chrono::Utc::now().to_rfc3339();
+        {
+            let mut inner = state.lock_inner()?;
+            let _ = inner
+                .peers
+                .touch_synced(&peer.device_id, now_rfc3339.clone());
+        }
+        if let Ok(mut meta) = state.lock_sync_meta() {
+            meta.last_synced_at = Some(now_rfc3339);
+            meta.last_error = None;
+        }
+
+        summaries.push((peer.device_id, summary));
+    }
+
+    let any_changed = summaries.iter().any(|(_, s)| s.changed);
+    if any_changed {
+        let latest_peers = {
+            let mut inner = state.lock_inner()?;
+            AppState::push_undo(&mut inner);
+            state.persist_data(&mut current_data)?;
+            inner.data = current_data.clone();
+            inner.peers.clone()
+        };
+        state.sync_data_to_server(current_data.clone()).await;
+        state.sync_peers_to_server(latest_peers).await;
+    }
+
+    let message = if any_changed {
+        "Synced and merged remote changes (pre-sync backup saved).".to_string()
+    } else {
+        "Already up to date with paired device(s).".to_string()
+    };
+
+    Ok(SyncNowResponse {
+        summaries,
+        data: current_data,
+        message,
+    })
+}
+
+#[tauri::command]
+pub fn sync_status(state: State<'_, AppState>) -> Result<SyncStatusResponse, String> {
+    let inner = state.lock_inner()?;
+    let meta = state.lock_sync_meta()?;
+    Ok(SyncStatusResponse {
+        running: meta.running,
+        device_id: inner.identity.device_id().to_string(),
+        device_name: state.device_name.clone(),
+        endpoint_url: meta.endpoint_url.clone(),
+        port: meta.local_port,
+        tailscale_ip: meta.tailscale_ip.clone(),
+        peers: inner.peers.list(),
+        last_error: meta.last_error.clone(),
+        last_synced_at: meta.last_synced_at.clone(),
+    })
+}
+
+#[tauri::command]
+pub fn sync_list_peers(state: State<'_, AppState>) -> Result<Vec<PeerRecord>, String> {
+    let inner = state.lock_inner()?;
+    Ok(inner.peers.list())
+}
+
+#[tauri::command]
+pub async fn sync_unpair(
+    state: State<'_, AppState>,
+    device_id: String,
+) -> Result<Vec<PeerRecord>, String> {
+    let (updated_peers, list) = {
+        let mut inner = state.lock_inner()?;
+        inner
+            .peers
+            .remove(device_id.trim())
+            .map_err(|e| e.to_string())?;
+        (inner.peers.clone(), inner.peers.list())
+    };
+    state.sync_peers_to_server(updated_peers).await;
+    Ok(list)
+}
+
+#[tauri::command]
+pub async fn check_for_updates(app: AppHandle) -> Result<UpdateInfo, String> {
+    updater::check_for_updates(&app).await
+}
+
+#[tauri::command]
+pub async fn install_update(app: AppHandle) -> Result<UpdateInstallResult, String> {
+    updater::install_update(&app).await
+}

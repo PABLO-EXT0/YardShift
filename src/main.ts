@@ -1,0 +1,287 @@
+// YardShift entry point — mounts Overpass shell, navigation, shortcuts, and views.
+
+import './styles/app.css';
+import { isTauriRuntime } from './api';
+import { openQrSyncModal, openRowComposerModal } from './components/modals';
+import { icon } from './icons';
+import { FxOverlay } from './motion/fx';
+import {
+  addDaysIso,
+  changeDate,
+  dismissToast,
+  doCopyTrucks,
+  doUndo,
+  escapeHtml,
+  loadBoard,
+  setMotionPrefListener,
+  setView,
+  state,
+  subscribe,
+  syncReducedMotionClass,
+  todayIso,
+} from './state/store';
+import type { ViewId } from './types';
+import {
+  destroyBoardView,
+  renderBoardView,
+  syncBoardReducedMotion,
+} from './views/board';
+import { renderFleetView } from './views/fleet';
+import { renderRulesView } from './views/rules';
+import { renderSyncView } from './views/sync';
+
+const appRoot = document.getElementById('app') as HTMLElement;
+
+// Build persistent shell structure once so overlays & toast stack stay stable
+appRoot.innerHTML = `
+  <div class="app-shell">
+    <header class="topbar" id="topbar"></header>
+    <main class="main-content" id="view-root"></main>
+    <nav class="bottom-nav" id="bottom-nav" aria-label="Primary navigation"></nav>
+  </div>
+  <div id="overlay-root"></div>
+  <div class="toast-stack" id="toast-stack" aria-live="polite" aria-atomic="true"></div>
+`;
+
+const topbarEl = document.getElementById('topbar') as HTMLElement;
+const viewRootEl = document.getElementById('view-root') as HTMLElement;
+const bottomNavEl = document.getElementById('bottom-nav') as HTMLElement;
+const toastStackEl = document.getElementById('toast-stack') as HTMLElement;
+
+syncReducedMotionClass();
+
+const fx = new FxOverlay(undefined, { reducedMotion: state.reduceMotion });
+setMotionPrefListener((reduced) => {
+  fx.setReducedMotion(reduced);
+  syncBoardReducedMotion(reduced);
+});
+
+let lastView: ViewId = state.view;
+
+function scrollToTop(): void {
+  window.scrollTo(0, 0);
+  const mainEl = document.querySelector('.app-main, .main-content') as HTMLElement | null;
+  if (mainEl) mainEl.scrollTop = 0;
+}
+
+function renderTopbar(): void {
+  const today = todayIso();
+  const tomorrow = addDaysIso(today, 1);
+  const inTauri = isTauriRuntime();
+
+  const navItems: Array<{ id: ViewId; label: string; ic: 'board' | 'truck' | 'rules' | 'sync' }> = [
+    { id: 'board', label: 'Assignments', ic: 'board' },
+    { id: 'fleet', label: 'Fleet', ic: 'truck' },
+    { id: 'rules', label: 'Rules', ic: 'rules' },
+    { id: 'sync', label: 'Sync', ic: 'sync' },
+  ];
+
+  topbarEl.innerHTML = `
+    <div style="display:flex;align-items:center;gap:20px;min-width:0;">
+      <div class="brand">
+        <span class="brand-mark">${icon('logo', 20)}</span>
+        <span>YardShift</span>
+      </div>
+
+      <nav class="nav-tabs" aria-label="Main views">
+        ${navItems
+          .map(
+            (n) => `
+          <button
+            type="button"
+            class="nav-tab${state.view === n.id ? ' is-active' : ''}"
+            data-nav-view="${n.id}"
+            aria-current="${state.view === n.id ? 'page' : 'false'}"
+          >
+            ${icon(n.ic, 15)}
+            <span>${n.label}</span>
+          </button>`
+          )
+          .join('')}
+      </nav>
+    </div>
+
+    <div class="topbar-actions">
+      <div style="display:flex;align-items:center;gap:4px;" class="ys-hide-mobile">
+        <button type="button" class="btn btn-ghost btn-icon btn-sm" id="tb-prev-day" aria-label="Previous day">${icon('chevronLeft', 14)}</button>
+        <button type="button" class="btn btn-sm${state.date === today ? ' btn-primary' : ' btn-ghost'}" id="tb-today">Today</button>
+        <button type="button" class="btn btn-sm${state.date === tomorrow ? ' btn-primary' : ' btn-ghost'}" id="tb-tomorrow">Tomorrow</button>
+        <button type="button" class="btn btn-ghost btn-icon btn-sm" id="tb-next-day" aria-label="Next day">${icon('chevronRight', 14)}</button>
+      </div>
+
+      <button type="button" class="btn btn-ghost btn-icon btn-sm" id="tb-qr-sync" title="Pair phone remote" aria-label="Pair phone remote">
+        ${icon('phone', 15)}
+      </button>
+
+      <span class="preview-badge" title="${inTauri ? 'Saved locally' : 'Browser preview mode'}">
+        <span class="dot" style="background:${inTauri ? 'var(--mint)' : 'var(--amber-warn)'};"></span>
+        <span>${escapeHtml(inTauri ? state.savedLabel : 'Preview')}</span>
+      </span>
+
+      <span class="badge badge-neutral mono ys-hide-mobile" style="font-size:11px;">v${escapeHtml(state.appVersion)}</span>
+    </div>
+    <style>
+      @media (max-width: 860px) {
+        .ys-hide-mobile { display: none !important; }
+      }
+    </style>
+  `;
+
+  topbarEl.querySelectorAll('[data-nav-view]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      setView((btn as HTMLElement).dataset.navView as ViewId);
+      scrollToTop();
+    });
+  });
+  topbarEl.querySelector('#tb-prev-day')?.addEventListener('click', () => {
+    void changeDate(addDaysIso(state.date, -1));
+  });
+  topbarEl.querySelector('#tb-next-day')?.addEventListener('click', () => {
+    void changeDate(addDaysIso(state.date, 1));
+  });
+  topbarEl.querySelector('#tb-today')?.addEventListener('click', () => void changeDate(today));
+  topbarEl.querySelector('#tb-tomorrow')?.addEventListener('click', () => void changeDate(tomorrow));
+  topbarEl.querySelector('#tb-qr-sync')?.addEventListener('click', () => openQrSyncModal());
+}
+
+function renderBottomNav(): void {
+  const items: Array<{ id: ViewId; label: string; ic: 'board' | 'truck' | 'sync' | 'rules' }> = [
+    { id: 'board', label: 'Board', ic: 'board' },
+    { id: 'fleet', label: 'Fleet', ic: 'truck' },
+    { id: 'sync', label: 'Sync', ic: 'sync' },
+    { id: 'rules', label: 'Rules', ic: 'rules' },
+  ];
+
+  bottomNavEl.innerHTML = items
+    .map(
+      (n) => `
+    <button
+      type="button"
+      class="bottom-nav-btn${state.view === n.id ? ' is-active' : ''}"
+      data-bottom-view="${n.id}"
+      aria-current="${state.view === n.id ? 'page' : 'false'}"
+    >
+      ${icon(n.ic, 19)}
+      <span>${n.label}</span>
+    </button>`
+    )
+    .join('');
+
+  bottomNavEl.querySelectorAll('[data-bottom-view]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      setView((btn as HTMLElement).dataset.bottomView as ViewId);
+      scrollToTop();
+    });
+  });
+}
+
+function renderToasts(): void {
+  toastStackEl.innerHTML = state.toasts
+    .map(
+      (t) => `
+    <div class="toast${t.variant === 'accent' ? ' is-accent' : t.variant === 'danger' ? ' is-danger' : ''}" role="status">
+      <span>${escapeHtml(t.message)}</span>
+      ${
+        t.actionLabel
+          ? `<button type="button" class="btn btn-sm" data-toast-action="${t.id}" style="height:26px;padding:0 8px;margin-left:4px;">${escapeHtml(t.actionLabel)}</button>`
+          : ''
+      }
+      <button type="button" class="btn btn-ghost btn-icon btn-sm" data-toast-close="${t.id}" aria-label="Dismiss notification" style="width:24px;height:24px;">
+        ${icon('x', 13)}
+      </button>
+    </div>`
+    )
+    .join('');
+
+  toastStackEl.querySelectorAll('[data-toast-action]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = Number((btn as HTMLElement).dataset.toastAction);
+      const item = state.toasts.find((t) => t.id === id);
+      if (item?.onAction) item.onAction();
+      dismissToast(id);
+    });
+  });
+
+  toastStackEl.querySelectorAll('[data-toast-close]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      dismissToast(Number((btn as HTMLElement).dataset.toastClose));
+    });
+  });
+}
+
+function render(): void {
+  renderTopbar();
+  renderBottomNav();
+  renderToasts();
+
+  if (lastView !== state.view) {
+    if (lastView === 'board') {
+      destroyBoardView();
+    }
+    scrollToTop();
+  }
+  lastView = state.view;
+
+  switch (state.view) {
+    case 'board':
+      renderBoardView(viewRootEl, fx);
+      break;
+    case 'fleet':
+      renderFleetView(viewRootEl);
+      break;
+    case 'rules':
+      renderRulesView(viewRootEl);
+      break;
+    case 'sync':
+      renderSyncView(viewRootEl);
+      break;
+  }
+}
+
+// Subscribe to store updates
+subscribe(() => {
+  render();
+});
+
+// Custom cross-module events
+window.addEventListener('ys:render', () => render());
+window.addEventListener('ys:navigate', (e) => {
+  const target = (e as CustomEvent<ViewId>).detail;
+  if (target) setView(target);
+});
+
+// Global keyboard shortcuts
+window.addEventListener('keydown', (e) => {
+  const mod = e.ctrlKey || e.metaKey;
+  if (!mod) return;
+  const tag = (e.target as HTMLElement | null)?.tagName ?? '';
+  const inTextField = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+
+  const key = e.key.toLowerCase();
+
+  if (key === 'f') {
+    const searchEl =
+      (document.getElementById('board-search-input') as HTMLInputElement | null) ??
+      (document.getElementById('fleet-search-input') as HTMLInputElement | null);
+    if (searchEl) {
+      e.preventDefault();
+      searchEl.focus();
+      searchEl.select();
+    }
+  } else if (key === 'n' && !e.shiftKey) {
+    if (state.snapshot) {
+      e.preventDefault();
+      openRowComposerModal({ mode: 'add', insertAfterIndex: state.selectedRowIndex });
+    }
+  } else if (key === 'z' && !e.shiftKey && !inTextField) {
+    e.preventDefault();
+    void doUndo();
+  } else if (key === 'c' && e.shiftKey && state.view === 'board') {
+    e.preventDefault();
+    void doCopyTrucks();
+  }
+});
+
+// Initial load
+render();
+void loadBoard(state.date);

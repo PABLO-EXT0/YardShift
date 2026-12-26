@@ -1,0 +1,473 @@
+use chrono::NaiveDate;
+use std::collections::BTreeMap;
+use tempfile::tempdir;
+use yardshift_core::{
+    format_copy_trucks, format_spare_list, free_spares, import_legacy_v05_json, list_backups,
+    load_fleet_data, parse_issue_report, parse_sheet, plan_assignments, restore_backup,
+    save_with_backup, spare_choices, trim_days, validate_issues, write_atomic, AssignmentRow,
+    DaySchedule, DispatchSettings, DriverRule, FleetData, IssueSeverity, PasteMode, Truck,
+    TruckStatus, MAX_BACKUPS, SCHEMA_VERSION,
+};
+
+fn make_truck(id: &str, make: &str, is_sleeper: bool) -> Truck {
+    Truck::new(id, make, is_sleeper)
+}
+
+#[test]
+fn empty_state_has_no_trucks_or_days_and_generic_defaults() {
+    let data = FleetData::empty();
+    assert_eq!(data.schema_version, SCHEMA_VERSION);
+    assert!(data.fleet.is_empty());
+    assert!(data.days.is_empty());
+    assert_eq!(data.settings.primary_tour_label, "Standard");
+    assert_eq!(data.settings.priority_tour_label, "Long-haul / Sleeper");
+    assert_eq!(data.settings.sleeper_reserve_count, 2);
+    assert_eq!(data.settings.issue_flag_label, "Telematics / ELD");
+    assert_eq!(
+        data.settings.reuse_hour_pairs,
+        vec![(4, 19), (4, 21), (4, 23)]
+    );
+    assert_eq!(data.settings.retention_days, 14);
+    assert!(data.settings.preferred_priority_tag_or_prefix.is_empty());
+    assert!(data.settings.driver_rules.is_empty());
+}
+
+#[test]
+fn solver_prioritizes_clean_preferred_then_flagged_preferred_then_continuity_then_other_sleepers() {
+    let mut settings = DispatchSettings {
+        preferred_priority_tag_or_prefix: "PRI-".to_string(),
+        sleeper_reserve_count: 0,
+        ..Default::default()
+    };
+
+    let mut fleet = BTreeMap::new();
+    let mut pri_clean = make_truck("PRI-301", "MakeA", true);
+    pri_clean.tags = vec!["priority".to_string()];
+    fleet.insert(pri_clean.id.clone(), pri_clean);
+
+    let mut pri_flagged = make_truck("PRI-302", "MakeA", true);
+    pri_flagged.flagged = true;
+    fleet.insert(pri_flagged.id.clone(), pri_flagged);
+
+    let slp_continuity = make_truck("SLP-201", "MakeB", true);
+    fleet.insert(slp_continuity.id.clone(), slp_continuity);
+
+    let slp_other = make_truck("SLP-202", "MakeB", true);
+    fleet.insert(slp_other.id.clone(), slp_other);
+
+    let yesterday = vec![AssignmentRow::new(
+        "Driver Alpha",
+        "SLP-201",
+        "05:00",
+        "Solo 2",
+        &settings,
+    )];
+    let single = vec![AssignmentRow::new(
+        "Driver Alpha",
+        "",
+        "05:00",
+        "Solo 2",
+        &settings,
+    )];
+
+    // 1. Clean preferred beats continuity.
+    let p1 = plan_assignments(&single, &fleet, &yesterday, &settings, false);
+    assert_eq!(p1[0].truck, "PRI-301", "clean preferred beats continuity");
+
+    // 2. Without clean preferred, flagged preferred beats continuity and other sleepers.
+    fleet.remove("PRI-301");
+    let p2 = plan_assignments(&single, &fleet, &yesterday, &settings, false);
+    assert_eq!(p2[0].truck, "PRI-302", "flagged preferred beats continuity");
+
+    // 3. Without any preferred, continuity beats other clean sleeper.
+    fleet.remove("PRI-302");
+    let p3 = plan_assignments(&single, &fleet, &yesterday, &settings, false);
+    assert_eq!(
+        p3[0].truck, "SLP-201",
+        "continuity beats other clean sleeper"
+    );
+
+    // 4. Multi-driver global MCF optimizes total cost: keeps Alpha on continuity while still
+    // assigning preferred units to Beta & Gamma.
+    let mut pri_clean2 = make_truck("PRI-301", "MakeA", true);
+    pri_clean2.tags = vec!["priority".to_string()];
+    fleet.insert(pri_clean2.id.clone(), pri_clean2);
+    let mut pri_flagged2 = make_truck("PRI-302", "MakeA", true);
+    pri_flagged2.flagged = true;
+    fleet.insert(pri_flagged2.id.clone(), pri_flagged2);
+
+    let rows = vec![
+        AssignmentRow::new("Driver Alpha", "", "05:00", "Solo 2", &settings),
+        AssignmentRow::new("Driver Beta", "", "05:30", "Long-haul", &settings),
+        AssignmentRow::new("Driver Gamma", "", "06:00", "Sleeper", &settings),
+    ];
+    let planned = plan_assignments(&rows, &fleet, &yesterday, &settings, false);
+    assert_eq!(planned[0].truck, "SLP-201", "MCF keeps Alpha on continuity");
+    let others: Vec<&str> = vec![planned[1].truck.as_str(), planned[2].truck.as_str()];
+    assert!(others.contains(&"PRI-301"));
+    assert!(others.contains(&"PRI-302"));
+
+    // Also test tag-based preference (without prefix match).
+    settings.preferred_priority_tag_or_prefix = "express".to_string();
+    let mut tagged_clean = make_truck("SLP-209", "MakeC", true);
+    tagged_clean.tags = vec!["Express".to_string()];
+    fleet.insert(tagged_clean.id.clone(), tagged_clean);
+
+    let planned_tag = plan_assignments(&single, &fleet, &yesterday, &settings, false);
+    assert_eq!(planned_tag[0].truck, "SLP-209");
+}
+
+#[test]
+fn solver_respects_sleeper_reserve_count_on_standard_rows() {
+    let settings = DispatchSettings {
+        sleeper_reserve_count: 2,
+        ..Default::default()
+    };
+
+    let mut fleet = BTreeMap::new();
+    fleet.insert("TRK-101".into(), make_truck("TRK-101", "MakeA", false));
+    fleet.insert("SLP-201".into(), make_truck("SLP-201", "MakeA", true));
+    fleet.insert("SLP-202".into(), make_truck("SLP-202", "MakeA", true));
+    fleet.insert("SLP-203".into(), make_truck("SLP-203", "MakeA", true));
+
+    let rows = vec![
+        AssignmentRow::new("Driver Alpha", "", "06:00", "Local", &settings),
+        AssignmentRow::new("Driver Beta", "", "06:30", "Local", &settings),
+        AssignmentRow::new("Driver Gamma", "", "07:00", "Local", &settings),
+    ];
+
+    let planned = plan_assignments(&rows, &fleet, &[], &settings, false);
+    let assigned: Vec<&str> = planned
+        .iter()
+        .filter(|r| !r.truck.is_empty())
+        .map(|r| r.truck.as_str())
+        .collect();
+    assert_eq!(
+        assigned.len(),
+        2,
+        "only 1 day cab + 1 sleeper (2 sleepers reserved)"
+    );
+    assert!(assigned.contains(&"TRK-101"));
+
+    let spares = free_spares(&planned, &fleet);
+    let spare_sleepers = spares.iter().filter(|id| fleet[*id].is_sleeper).count();
+    assert_eq!(spare_sleepers, 2);
+}
+
+#[test]
+fn solver_enforces_driver_rules_and_priority_rank() {
+    let settings = DispatchSettings {
+        sleeper_reserve_count: 0,
+        driver_rules: vec![
+            DriverRule {
+                driver_name: "Driver Alpha".into(),
+                allowed_makes: vec!["MakeV".into()],
+                preferred_unit: Some("TRK-101".into()),
+                exclude_prefixes: vec!["EXCL-".into()],
+                exclude_sleeper_on_primary: true,
+                priority_rank: 10,
+            },
+            DriverRule {
+                driver_name: "Driver Beta".into(),
+                allowed_makes: vec!["MakeV".into()],
+                preferred_unit: Some("TRK-101".into()),
+                exclude_prefixes: vec!["EXCL-".into()],
+                exclude_sleeper_on_primary: true,
+                priority_rank: 5,
+            },
+        ],
+        ..Default::default()
+    };
+
+    let mut fleet = BTreeMap::new();
+    fleet.insert("TRK-101".into(), make_truck("TRK-101", "MakeV", false));
+    fleet.insert("TRK-102".into(), make_truck("TRK-102", "MakeV", false));
+    fleet.insert("EXCL-103".into(), make_truck("EXCL-103", "MakeV", false));
+    fleet.insert("TRK-104".into(), make_truck("TRK-104", "MakeX", false));
+    fleet.insert("SLP-201".into(), make_truck("SLP-201", "MakeV", true));
+
+    let rows = vec![
+        AssignmentRow::new("Driver Beta", "", "06:00", "Standard", &settings),
+        AssignmentRow::new("Driver Alpha", "", "06:00", "Standard", &settings),
+    ];
+
+    let planned = plan_assignments(&rows, &fleet, &[], &settings, false);
+    assert_eq!(
+        planned[1].truck, "TRK-101",
+        "higher priority_rank wins preferred unit"
+    );
+    assert_eq!(
+        planned[0].truck, "TRK-102",
+        "excluded prefix, wrong make, and sleeper skipped"
+    );
+
+    // Verify conflict warning if lower-ranked driver manually takes preferred unit while higher is present.
+    let mut manual = rows.clone();
+    manual[0].truck = "TRK-101".into();
+    manual[1].truck = "TRK-102".into();
+    let issues = validate_issues(&manual, &fleet, &settings);
+    assert!(issues[0]
+        .iter()
+        .any(|i| i.severity == IssueSeverity::Warning && i.code == "preferred_unit_conflict"));
+}
+
+#[test]
+fn fill_gaps_preserves_existing_assignments_and_locked_rows() {
+    let settings = DispatchSettings::default();
+    let mut fleet = BTreeMap::new();
+    fleet.insert("TRK-101".into(), make_truck("TRK-101", "MakeA", false));
+    fleet.insert("TRK-102".into(), make_truck("TRK-102", "MakeA", false));
+    fleet.insert("TRK-103".into(), make_truck("TRK-103", "MakeA", false));
+
+    let mut rows = vec![
+        AssignmentRow::new("Driver Alpha", "TRK-103", "05:00", "Standard", &settings),
+        AssignmentRow::new("Driver Beta", "", "06:00", "Standard", &settings),
+    ];
+    let yesterday = vec![AssignmentRow::new(
+        "Driver Alpha",
+        "TRK-101",
+        "05:00",
+        "Standard",
+        &settings,
+    )];
+
+    let filled = plan_assignments(&rows, &fleet, &yesterday, &settings, true);
+    assert_eq!(
+        filled[0].truck, "TRK-103",
+        "fill_gaps preserves non-empty truck"
+    );
+    assert!(!filled[1].truck.is_empty());
+    assert_ne!(filled[1].truck, "TRK-103");
+
+    rows[0].locked = true;
+    let replanned = plan_assignments(&rows, &fleet, &yesterday, &settings, false);
+    assert_eq!(
+        replanned[0].truck, "TRK-103",
+        "locked row stays put even when fill_gaps=false"
+    );
+}
+
+#[test]
+fn reuse_hour_pairs_validate_properly() {
+    let settings = DispatchSettings::default();
+    let mut fleet = BTreeMap::new();
+    fleet.insert("TRK-101".into(), make_truck("TRK-101", "MakeA", false));
+
+    let ok_rows = vec![
+        AssignmentRow::new("Driver Alpha", "TRK-101", "4:30 AM", "Standard", &settings),
+        AssignmentRow::new("Driver Beta", "TRK-101", "19:15", "Standard", &settings),
+    ];
+    let ok_issues = validate_issues(&ok_rows, &fleet, &settings);
+    assert!(ok_issues[0]
+        .iter()
+        .any(|i| i.severity == IssueSeverity::Warning && i.code == "duplicate_reuse_ok"));
+
+    let bad_rows = vec![
+        AssignmentRow::new("Driver Alpha", "TRK-101", "06:00", "Standard", &settings),
+        AssignmentRow::new("Driver Beta", "TRK-101", "14:00", "Standard", &settings),
+    ];
+    let bad_issues = validate_issues(&bad_rows, &fleet, &settings);
+    assert!(bad_issues[0]
+        .iter()
+        .any(|i| i.severity == IssueSeverity::Error && i.code == "duplicate_outside_window"));
+}
+
+#[test]
+fn spare_choices_ranks_eligible_replacements() {
+    let settings = DispatchSettings {
+        preferred_priority_tag_or_prefix: "PRI-".into(),
+        ..Default::default()
+    };
+
+    let mut fleet = BTreeMap::new();
+    fleet.insert("TRK-101".into(), make_truck("TRK-101", "MakeA", false));
+    fleet.insert("SLP-201".into(), make_truck("SLP-201", "MakeA", true));
+    let mut pri_flag = make_truck("PRI-301", "MakeA", true);
+    pri_flag.flagged = true;
+    fleet.insert(pri_flag.id.clone(), pri_flag);
+    fleet.insert("PRI-302".into(), make_truck("PRI-302", "MakeA", true));
+    let mut down = make_truck("SLP-299", "MakeA", true);
+    down.status = TruckStatus::Down;
+    fleet.insert(down.id.clone(), down);
+
+    let rows = vec![
+        AssignmentRow::new("Driver Alpha", "", "05:00", "Solo 2", &settings),
+        AssignmentRow::new("Driver Beta", "", "06:00", "Standard", &settings),
+    ];
+
+    let pri_choices = spare_choices(0, &rows, &fleet, &settings);
+    assert_eq!(pri_choices, vec!["PRI-302", "PRI-301", "SLP-201"]);
+
+    let std_choices = spare_choices(1, &rows, &fleet, &settings);
+    assert_eq!(std_choices[0], "TRK-101");
+    assert!(!std_choices.contains(&"SLP-299".to_string()));
+}
+
+#[test]
+fn parse_sheet_modes_and_copy_preserve_order_and_trailing_blanks() {
+    let settings = DispatchSettings::default();
+    let table_text = "Driver Name\tTruck\tRequested Time\tCycle Check\tRoute\n\
+Driver Alpha\tTRK-101\t04:00\tOK\tSolo 2\n\
+\t\t\t\t\n\
+Driver Beta\t\t06:00\tOK\tLocal\n\
+\t\t\t\t";
+
+    let parsed = parse_sheet(table_text, PasteMode::Table, &[], &settings).unwrap();
+    assert_eq!(parsed.len(), 4);
+    assert_eq!(parsed[0].name, "Driver Alpha");
+    assert_eq!(parsed[0].truck, "TRK-101");
+    assert!(parsed[0].priority_tour);
+    assert!(!parsed[1].is_active());
+    assert_eq!(parsed[2].name, "Driver Beta");
+    assert!(!parsed[3].is_active());
+
+    let copied = format_copy_trucks(&parsed);
+    assert_eq!(copied, "TRK-101\n\n\n");
+
+    let trucks_text = "TRK-101\n\nTRK-102\n\n";
+    let updated = parse_sheet(trucks_text, PasteMode::Trucks, &parsed, &settings).unwrap();
+    assert_eq!(updated.len(), 4);
+    assert_eq!(updated[0].truck, "TRK-101");
+    assert_eq!(updated[2].truck, "TRK-102");
+    assert_eq!(updated[3].truck, "");
+
+    let names = parse_sheet(
+        "Driver Alpha\nDriver Beta\n",
+        PasteMode::Names,
+        &[],
+        &settings,
+    )
+    .unwrap();
+    assert_eq!(names.len(), 2);
+    assert_eq!(names[1].name, "Driver Beta");
+
+    // Refresh preserves locked and exception_stamp for matching driver name.
+    let mut existing = parsed.clone();
+    existing[0].locked = true;
+    existing[0].exception_stamp = "confirmed".into();
+    let refreshed = parse_sheet(table_text, PasteMode::Refresh, &existing, &settings).unwrap();
+    assert!(refreshed[0].locked);
+    assert_eq!(refreshed[0].exception_stamp, "confirmed");
+
+    // Spare list formatting.
+    let mut fleet = BTreeMap::new();
+    fleet.insert("TRK-101".into(), make_truck("TRK-101", "MakeA", false));
+    fleet.insert("SLP-201".into(), make_truck("SLP-201", "MakeB", true));
+    let spare_text = format_spare_list(&fleet, &parsed, &settings);
+    assert!(spare_text.contains("SLP-201"));
+    assert!(!spare_text.contains("TRK-101"));
+}
+
+#[test]
+fn issue_report_parses_three_sections_and_keeps_missing_flags() {
+    let settings = DispatchSettings::default();
+    let mut fleet = BTreeMap::new();
+    fleet.insert("TRK-101".into(), make_truck("TRK-101", "MakeA", false));
+    let mut old_down = make_truck("TRK-102", "MakeA", false);
+    old_down.status = TruckStatus::Down;
+    old_down.note = "Old brake repair".into();
+    fleet.insert(old_down.id.clone(), old_down);
+    let mut old_flag = make_truck("SLP-201", "MakeB", true);
+    old_flag.flagged = true;
+    fleet.insert(old_flag.id.clone(), old_flag);
+    fleet.insert("PRI-301".into(), make_truck("PRI-301", "MakeC", true));
+
+    let report = "\
+Out of assignment
+1\tTRK-101\tAwaiting inspection
+Telematics / ELD
+SLP-201
+PRI-301
+Down Trucks
+";
+    let (updated, changes) = parse_issue_report(report, &fleet, &settings).unwrap();
+    assert_eq!(updated["TRK-101"].status, TruckStatus::OnHold);
+    assert_eq!(updated["TRK-101"].note, "Awaiting inspection");
+    assert_eq!(
+        updated["TRK-102"].status,
+        TruckStatus::Down,
+        "missing down truck stays blocked"
+    );
+    assert_eq!(updated["TRK-102"].note, "Old brake repair");
+    assert!(updated["SLP-201"].flagged);
+    assert!(updated["PRI-301"].flagged);
+    assert!(changes
+        .iter()
+        .any(|c| c.contains("TRK-102") && c.contains("Missing from report")));
+}
+
+#[test]
+fn legacy_v05_import_converts_fictional_fixture() {
+    let legacy_json = r#"{
+        "fleet": {
+            "TRK-101": { "make": "MakeA", "sleep": false, "status": "Active", "geo": true, "note": "" },
+            "SLP-201": { "make": "MakeB", "sleep": true, "status": "On hold", "geo": false, "note": "Service" }
+        },
+        "days": {
+            "2026-12-20": [
+                {
+                    "name": "Driver Alpha",
+                    "truck": "trk-101",
+                    "time": "05:00",
+                    "route": "Local",
+                    "cycle": "OK",
+                    "solo": false,
+                    "lock": true,
+                    "exception": ""
+                }
+            ]
+        },
+        "updated": "2026-12-20T12:00:00Z"
+    }"#;
+
+    let data = import_legacy_v05_json(legacy_json).unwrap();
+    assert_eq!(data.schema_version, SCHEMA_VERSION);
+    assert_eq!(data.updated_at, "2026-12-20T12:00:00Z");
+    assert_eq!(data.fleet.len(), 2);
+    assert!(data.fleet["TRK-101"].flagged);
+    assert_eq!(data.fleet["SLP-201"].status, TruckStatus::OnHold);
+    assert_eq!(data.fleet["SLP-201"].note, "Service");
+    assert_eq!(data.days["2026-12-20"].rows[0].truck, "TRK-101");
+    assert!(data.days["2026-12-20"].rows[0].locked);
+}
+
+#[test]
+fn storage_trim_atomic_write_and_rolling_backups() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("fleet.json");
+    let today = NaiveDate::from_ymd_opt(2026, 12, 26).unwrap();
+
+    let mut data = FleetData::empty();
+    data.settings.retention_days = 14;
+    data.fleet
+        .insert("TRK-101".into(), make_truck("TRK-101", "MakeA", false));
+    data.days
+        .insert("2026-12-01".into(), DaySchedule::default()); // expired
+    data.days
+        .insert("2026-12-12".into(), DaySchedule::default()); // exact cutoff, kept
+    data.days
+        .insert("2026-12-26".into(), DaySchedule::default()); // today, kept
+
+    assert!(trim_days(&mut data, today));
+    assert!(!data.days.contains_key("2026-12-01"));
+    assert!(data.days.contains_key("2026-12-12"));
+    assert!(data.days.contains_key("2026-12-26"));
+
+    // Write atomically once, then save 35 times to test rolling 30-backup limit.
+    write_atomic(&path, br#"{"schema_version":1,"fleet":{},"days":{}}"#).unwrap();
+    for rev in 1..=35 {
+        data.revision = rev;
+        save_with_backup(&path, &mut data, today).unwrap();
+    }
+
+    let backups = list_backups(&path).unwrap();
+    assert_eq!(backups.len(), MAX_BACKUPS);
+
+    let current = load_fleet_data(&path).unwrap();
+    assert_eq!(current.revision, 35);
+
+    let oldest_backup = backups.last().unwrap().clone();
+    let restored = restore_backup(&path, &oldest_backup).unwrap();
+    assert!(restored.revision < 35);
+    assert_eq!(load_fleet_data(&path).unwrap().revision, restored.revision);
+}

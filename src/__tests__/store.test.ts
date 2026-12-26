@@ -1,0 +1,146 @@
+import { describe, expect, it } from 'vitest';
+import {
+  addAssignmentRow,
+  deleteAssignmentRow,
+  getBoard,
+  loadPreviewData,
+  undo,
+  updateAssignmentRow,
+} from '../api';
+import {
+  addDaysIso,
+  computeBoardCounts,
+  filterBoardRows,
+  filterFleetTrucks,
+  formatDateHeading,
+  getCalendarWindow,
+  isEmptyYard,
+  matchesPriorityRegex,
+  rankEligibleSpares,
+  todayIso,
+} from '../state/store';
+
+describe('date helpers', () => {
+  it('adds and subtracts days across month boundaries', () => {
+    expect(addDaysIso('2026-01-31', 1)).toBe('2026-02-01');
+    expect(addDaysIso('2026-03-01', -1)).toBe('2026-02-28');
+  });
+
+  it('formats Today, Tomorrow, Yesterday labels', () => {
+    const today = todayIso();
+    expect(formatDateHeading(today, today)).toBe('Today');
+    expect(formatDateHeading(addDaysIso(today, 1), today)).toBe('Tomorrow');
+    expect(formatDateHeading(addDaysIso(today, -1), today)).toBe('Yesterday');
+  });
+
+  it('builds a 14-day calendar window', () => {
+    const win = getCalendarWindow('2026-06-15', 14);
+    expect(win).toHaveLength(14);
+    expect(win.some((d) => d.iso === '2026-06-15')).toBe(true);
+  });
+});
+
+describe('priority regex matching', () => {
+  const rx = '(?i)solo\\s*2|long[- ]?haul|sleeper';
+
+  it('matches case-insensitively with (?i) prefix', () => {
+    expect(matchesPriorityRegex('Long-haul West', rx)).toBe(true);
+    expect(matchesPriorityRegex('Sleeper North', rx)).toBe(true);
+    expect(matchesPriorityRegex('Solo 2 East', rx)).toBe(true);
+    expect(matchesPriorityRegex('Route A1', rx)).toBe(false);
+  });
+
+  it('handles invalid regex gracefully', () => {
+    expect(matchesPriorityRegex('Route A1', '[unclosed')).toBe(false);
+  });
+});
+
+describe('empty state, counts, filters, and ranking', () => {
+  it('detects empty yard on fresh preview store', async () => {
+    const snap = await getBoard(todayIso());
+    expect(isEmptyYard(snap)).toBe(true);
+    expect(computeBoardCounts(snap).total).toBe(0);
+  });
+
+  it('computes accurate counts and filters after loading fictional preview', () => {
+    const snap = loadPreviewData(todayIso());
+    expect(isEmptyYard(snap)).toBe(false);
+
+    const counts = computeBoardCounts(snap);
+    expect(counts.total).toBe(8);
+    expect(counts.assigned).toBe(7);
+    expect(counts.unassigned).toBe(1);
+    expect(counts.priority).toBe(2);
+    expect(counts.locked).toBe(1);
+    expect(counts.flagged).toBe(1);
+    expect(counts.spares).toBe(4);
+
+    expect(filterBoardRows(snap, 'unassigned', '')).toHaveLength(1);
+    expect(filterBoardRows(snap, 'priority', '')).toHaveLength(2);
+    expect(filterBoardRows(snap, 'flagged', '')).toHaveLength(1);
+    expect(filterBoardRows(snap, 'all', 'Maya')).toHaveLength(1);
+    expect(filterBoardRows(snap, 'all', 'PRI-204')).toHaveLength(1);
+  });
+
+  it('filters fleet trucks by status, flag, cab type, and search', () => {
+    const snap = loadPreviewData(todayIso());
+    const fleet = snap.data.fleet;
+
+    expect(filterFleetTrucks(fleet, 'OnHold', '')).toHaveLength(1);
+    expect(filterFleetTrucks(fleet, 'Down', '')).toHaveLength(1);
+    expect(filterFleetTrucks(fleet, 'flagged', '')).toHaveLength(1);
+    expect(filterFleetTrucks(fleet, 'sleeper', '')).toHaveLength(4);
+    expect(filterFleetTrucks(fleet, 'all', 'Peterbilt')).toHaveLength(2);
+  });
+
+  it('ranks sleeper spares higher for priority tours', () => {
+    const snap = loadPreviewData(todayIso());
+    const ranked = rankEligibleSpares(snap, {
+      name: 'Taylor',
+      priority_tour: true,
+    });
+    expect(ranked.length).toBeGreaterThan(0);
+    expect(ranked[0].truck.is_sleeper).toBe(true);
+    expect(ranked[0].eligible).toBe(true);
+  });
+});
+
+describe('browser-preview add/edit/delete row + undo', () => {
+  it('adds, edits, deletes a row and undoes cleanly', async () => {
+    const date = todayIso();
+    loadPreviewData(date);
+
+    const before = await getBoard(date);
+    expect(before.rows).toHaveLength(8);
+
+    const added = await addAssignmentRow({
+      date,
+      row: {
+        name: 'Casey Morgan',
+        truck: 'TRK-108',
+        time: '07:30',
+        cycle: 'Day',
+        route: 'Long-haul South',
+      },
+    });
+    expect(added.data.days[date].rows).toHaveLength(9);
+    const inserted = added.data.days[date].rows[8];
+    expect(inserted.name).toBe('Casey Morgan');
+    expect(inserted.priority_tour).toBe(true);
+
+    const updated = await updateAssignmentRow({
+      date,
+      row_index: 8,
+      patch: { locked: true, time: '08:00' },
+    });
+    expect(updated.data.days[date].rows[8].locked).toBe(true);
+    expect(updated.data.days[date].rows[8].time).toBe('08:00');
+
+    const deleted = await deleteAssignmentRow({ date, row_index: 8 });
+    expect(deleted.data.days[date].rows).toHaveLength(8);
+
+    const undoneDelete = await undo(date);
+    expect(undoneDelete.data.days[date].rows).toHaveLength(9);
+    expect(undoneDelete.data.days[date].rows[8].name).toBe('Casey Morgan');
+  });
+});
