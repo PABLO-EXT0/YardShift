@@ -2,8 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   addAssignmentRow,
   deleteAssignmentRow,
+  encodeCompactPairingOffer,
   getBoard,
   loadPreviewData,
+  parsePairingPayload,
   undo,
   updateAssignmentRow,
 } from '../api';
@@ -238,5 +240,50 @@ describe('fleet sorting and unavailable filter', () => {
   it('unavailable filter returns OnHold and Down only', () => {
     const out = filterFleetTrucks(fleet, 'unavailable', '').map((t) => t.id);
     expect(out.sort()).toEqual(['B2', 'C3', 'D4']);
+  });
+});
+
+describe('compact QR pairing payload', () => {
+  const sampleOffer = {
+    version: 1,
+    device_id: 'dev-1234567890',
+    device_name: 'Dispatch Desk',
+    endpoint_url: 'http://192.168.1.42:48120',
+    tailscale_hint: null,
+    pubkey_b64: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+    one_time_token: 'tok_0123456789abcdef0123456789abcdef',
+    confirm_code_6digit: '482910',
+    expires_at_unix: 1800000000,
+  };
+
+  it('round-trips compact ys1 payload under 180 chars', () => {
+    const compact = encodeCompactPairingOffer(sampleOffer);
+    expect(compact.startsWith('ys1|')).toBe(true);
+    expect(compact.length).toBeLessThan(180);
+    expect(parsePairingPayload(compact)).toEqual({
+      endpoint_url: sampleOffer.endpoint_url,
+      one_time_token: sampleOffer.one_time_token,
+      pubkey_b64: sampleOffer.pubkey_b64,
+      confirm_code_6digit: sampleOffer.confirm_code_6digit,
+    });
+  });
+
+  it('round-trips legacy JSON payload', () => {
+    const json = JSON.stringify(sampleOffer);
+    expect(parsePairingPayload(json)).toEqual({
+      endpoint_url: sampleOffer.endpoint_url,
+      one_time_token: sampleOffer.one_time_token,
+      pubkey_b64: sampleOffer.pubkey_b64,
+      confirm_code_6digit: sampleOffer.confirm_code_6digit,
+    });
+  });
+
+  it('rejects malformed payloads cleanly', () => {
+    expect(() => parsePairingPayload('')).toThrow();
+    expect(() => parsePairingPayload('   ')).toThrow();
+    expect(() => parsePairingPayload('ys1|http://127.0.0.1:48120|only-two')).toThrow();
+    expect(() => parsePairingPayload('ys1||tok|pk|123456')).toThrow();
+    expect(() => parsePairingPayload('not-json-at-all')).toThrow();
+    expect(() => parsePairingPayload(JSON.stringify({ endpoint_url: 'http://127.0.0.1:48120' }))).toThrow();
   });
 });

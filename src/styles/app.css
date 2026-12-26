@@ -81,6 +81,18 @@ body {
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+input,
+textarea,
+[contenteditable="true"] {
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 body {
@@ -1324,14 +1336,14 @@ input[type="checkbox"]:disabled {
 }
 
 .qr-box svg {
-  width: 220px;
-  height: 220px;
+  width: 184px;
+  height: 184px;
   display: block;
 }
 
 .qr-box {
   display: inline-flex;
-  padding: var(--sp-3);
+  padding: 14px;
   background: #ffffff;
   border-radius: var(--r-card);
   width: fit-content;

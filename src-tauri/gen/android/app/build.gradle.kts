@@ -18,7 +18,7 @@ android {
     compileSdk = 36
     namespace = "space.vortexmc.yardshift"
     defaultConfig {
-        manifestPlaceholders["usesCleartextTraffic"] = "false"
+        manifestPlaceholders["usesCleartextTraffic"] = "true"
         applicationId = "space.vortexmc.yardshift"
         minSdk = 29
         targetSdk = 36

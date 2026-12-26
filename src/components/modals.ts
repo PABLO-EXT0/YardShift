@@ -2,6 +2,7 @@
 
 import jsQR from 'jsqr';
 import qrcode from 'qrcode-generator';
+import { encodeCompactPairingOffer } from '../api';
 import { icon } from '../icons';
 import {
   changeDate,
@@ -69,12 +70,12 @@ function mountOverlay(html: string, onMount: (root: HTMLElement) => void): void 
 // ── QR SVG helper (shared with sync view) ────────────────────────────────────
 
 export function renderQrSvg(payload: string, cellSize = 6): string {
-  const qr = qrcode(0, 'M');
+  const qr = qrcode(0, 'L');
   qr.addData(payload);
   qr.make();
-  const svg = qr.createSvgTag({ cellSize, margin: 2, scalable: true });
+  const svg = qr.createSvgTag({ cellSize, margin: 4, scalable: true });
   // Explicit pixel size so the SVG never collapses to 0x0 inside .qr-box.
-  return svg.replace(/<svg\b/, '<svg width="220" height="220"');
+  return svg.replace(/<svg\b/, '<svg width="184" height="184"');
 }
 
 export async function decodeQrFromImageFile(file: File): Promise<string | null> {
@@ -86,17 +87,24 @@ export async function decodeQrFromImageFile(file: File): Promise<string | null> 
       img.onload = () => resolve();
       img.onerror = () => reject(new Error('Could not read image'));
     });
+    const maxSrc = Math.max(img.width, img.height, 1);
+    const targets = [1400, 900, 520];
     const canvas = document.createElement('canvas');
-    const maxDim = 960;
-    const scale = Math.min(1, maxDim / Math.max(img.width, img.height, 1));
-    canvas.width = Math.max(1, Math.round(img.width * scale));
-    canvas.height = Math.max(1, Math.round(img.height * scale));
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) return null;
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    const decoded = jsQR(imgData.data, imgData.width, imgData.height);
-    return decoded?.data ?? null;
+
+    for (const target of targets) {
+      const scale = Math.min(1, target / maxSrc);
+      canvas.width = Math.max(1, Math.round(img.width * scale));
+      canvas.height = Math.max(1, Math.round(img.height * scale));
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const decoded = jsQR(imgData.data, imgData.width, imgData.height, {
+        inversionAttempts: 'attemptBoth',
+      });
+      if (decoded?.data) return decoded.data;
+    }
+    return null;
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -910,10 +918,10 @@ export function openQrSyncModal(): void {
         body.innerHTML = `<p class="field-hint" style="margin:0;color:var(--danger);">Could not generate pairing offer.</p>`;
         return;
       }
-      const json = JSON.stringify(offer);
+      const payload = encodeCompactPairingOffer(offer);
       body.innerHTML = `
         <div style="display:flex;flex-direction:column;align-items:center;gap:12px;text-align:center;">
-          <div class="qr-box">${renderQrSvg(json)}</div>
+          <div class="qr-box">${renderQrSvg(payload)}</div>
           <p class="field-hint" style="margin:0;">Scan this QR code from YardShift on your other device.</p>
           <label class="btn btn-sm" style="cursor:pointer;">
             ${icon('upload', 14)} Scan QR image

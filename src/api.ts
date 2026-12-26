@@ -953,18 +953,71 @@ export async function syncCreatePairingOffer(): Promise<PairingOffer> {
   };
 }
 
+export interface ParsedPairingPayload {
+  endpoint_url: string;
+  one_time_token: string;
+  pubkey_b64: string;
+  confirm_code_6digit: string;
+}
+
+export function encodeCompactPairingOffer(offer: PairingOffer): string {
+  return `ys1|${offer.endpoint_url}|${offer.one_time_token}|${offer.pubkey_b64}|${offer.confirm_code_6digit}`;
+}
+
+export function parsePairingPayload(raw: string): ParsedPairingPayload {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new Error('Pairing code is empty. Please scan a valid YardShift QR code.');
+  }
+
+  if (trimmed.startsWith('ys1|')) {
+    const parts = trimmed.split('|');
+    if (parts.length !== 5) {
+      throw new Error('Invalid pairing code format. Please generate a new QR code and try again.');
+    }
+    const [, endpoint_url, one_time_token, pubkey_b64, confirm_code_6digit] = parts;
+    if (!endpoint_url.trim() || !one_time_token.trim()) {
+      throw new Error('Invalid pairing code: missing connection address or token.');
+    }
+    return {
+      endpoint_url: endpoint_url.trim(),
+      one_time_token: one_time_token.trim(),
+      pubkey_b64: pubkey_b64.trim(),
+      confirm_code_6digit: confirm_code_6digit.trim(),
+    };
+  }
+
+  let parsed: Partial<PairingOffer>;
+  try {
+    parsed = JSON.parse(trimmed) as Partial<PairingOffer>;
+  } catch {
+    throw new Error('Invalid pairing code. Please scan a valid YardShift QR code.');
+  }
+
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('Invalid pairing code. Please scan a valid YardShift QR code.');
+  }
+  if (!parsed.endpoint_url?.trim() || !parsed.one_time_token?.trim()) {
+    throw new Error('Invalid pairing code: missing connection address or token.');
+  }
+
+  return {
+    endpoint_url: parsed.endpoint_url.trim(),
+    one_time_token: parsed.one_time_token.trim(),
+    pubkey_b64: (parsed.pubkey_b64 ?? '').trim(),
+    confirm_code_6digit: (parsed.confirm_code_6digit ?? '').trim(),
+  };
+}
+
 export async function syncPair(input: SyncPairInput): Promise<SyncStatus> {
   if (isTauriRuntime()) {
-    const offer = JSON.parse(input.qr_json) as Partial<PairingOffer>;
-    if (!offer.endpoint_url || !offer.one_time_token) {
-      throw new Error('Invalid pairing offer JSON: missing endpoint_url or one_time_token');
-    }
+    const offer = parsePairingPayload(input.qr_json);
     await invoke('sync_pair_with_offer', {
       endpointUrl: offer.endpoint_url,
       token: offer.one_time_token,
       deviceName: input.device_name ?? '',
-      expectedPubkeyB64: offer.pubkey_b64 ?? null,
-      confirmCode6digit: offer.confirm_code_6digit ?? null,
+      expectedPubkeyB64: offer.pubkey_b64 || null,
+      confirmCode6digit: offer.confirm_code_6digit || null,
     });
     return syncGetStatus();
   }

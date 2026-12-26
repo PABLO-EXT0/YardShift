@@ -1013,10 +1013,23 @@ pub async fn sync_pair_with_offer(
         )
         .await
         .map_err(|e| {
+            let raw = e.to_string();
+            let msg = if raw.contains("error sending request")
+                || raw.contains("timed out")
+                || raw.contains("Connection refused")
+                || raw.contains("connect")
+            {
+                format!(
+                    "Could not reach the other device at {}. Make sure both devices are on the same Wi-Fi (or Tailscale) and the app is open on the other device.",
+                    endpoint_url.trim()
+                )
+            } else {
+                raw
+            };
             if let Ok(mut meta) = state.lock_sync_meta() {
-                meta.last_error = Some(e.to_string());
+                meta.last_error = Some(msg.clone());
             }
-            e.to_string()
+            msg
         })?;
 
     {

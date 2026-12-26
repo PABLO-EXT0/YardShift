@@ -33,5 +33,8 @@ class MainActivity : TauriActivity() {
     webView.isVerticalScrollBarEnabled = false
     webView.isHorizontalScrollBarEnabled = false
     webView.settings.setSupportZoom(false)
+    webView.settings.builtInZoomControls = false
+    webView.settings.displayZoomControls = false
+    webView.settings.textZoom = 100
   }
 }

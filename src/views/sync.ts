@@ -1,5 +1,6 @@
 // Connect devices by QR code and keep paired devices in sync.
 
+import { encodeCompactPairingOffer } from '../api';
 import { decodeQrFromImageFile, renderQrSvg } from '../components/modals';
 import { icon } from '../icons';
 import jsQR from 'jsqr';
@@ -147,7 +148,7 @@ export function renderSyncView(container: HTMLElement): void {
                </div>`
             : qrVisible
               ? `<div style="display:flex;flex-direction:column;align-items:center;gap:12px;text-align:center;">
-                   <div class="qr-box">${renderQrSvg(JSON.stringify(offer))}</div>
+                   <div class="qr-box">${renderQrSvg(encodeCompactPairingOffer(offer!))}</div>
                    <p class="field-hint" style="margin:0;">Scan this QR code from YardShift on your other device.</p>
                    <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;">
                      <button type="button" class="btn btn-ghost btn-sm" id="btn-regenerate">${icon('refresh', 13)} Regenerate</button>
