@@ -359,7 +359,7 @@ Driver Beta\t\t06:00\tOK\tLocal\n\
 }
 
 #[test]
-fn issue_report_parses_three_sections_and_keeps_missing_flags() {
+fn issue_report_parses_three_sections_and_clears_missing() {
     let settings = DispatchSettings::default();
     let mut fleet = BTreeMap::new();
     fleet.insert("TRK-101".into(), make_truck("TRK-101", "MakeA", false));
@@ -385,15 +385,51 @@ Down Trucks
     assert_eq!(updated["TRK-101"].note, "Awaiting inspection");
     assert_eq!(
         updated["TRK-102"].status,
-        TruckStatus::Down,
-        "missing down truck stays blocked"
+        TruckStatus::Active,
+        "missing down truck is cleared"
     );
-    assert_eq!(updated["TRK-102"].note, "Old brake repair");
+    assert_eq!(updated["TRK-102"].note, "");
     assert!(updated["SLP-201"].flagged);
     assert!(updated["PRI-301"].flagged);
     assert!(changes
         .iter()
-        .any(|c| c.contains("TRK-102") && c.contains("Missing from report")));
+        .any(|c| c.contains("TRK-102") && c.contains("Back to Active")));
+}
+
+#[test]
+fn issue_report_handles_real_sheet_quirks_and_clears_stale_entries() {
+    let settings = DispatchSettings::default();
+    let mut fleet = BTreeMap::new();
+    for id in [
+        "TRK-101", "TRK-102", "TRK-103", "TRK-104", "TRK-105", "TRK-106",
+    ] {
+        fleet.insert(id.to_string(), make_truck(id, "MakeA", false));
+    }
+    // Stale state that the report no longer lists.
+    fleet.get_mut("TRK-105").unwrap().status = TruckStatus::OnHold;
+    fleet.get_mut("TRK-105").unwrap().note = "Old hold".into();
+    fleet.get_mut("TRK-106").unwrap().status = TruckStatus::Down;
+    fleet.get_mut("TRK-106").unwrap().note = "Old repair".into();
+    fleet.get_mut("TRK-102").unwrap().flagged = true;
+
+    let report = "Out of assignment\t\t\n1\t\t\n1\tTRK-101\tAwaiting inspection\n2\t\t\n3\t\t\n4\t\t\n\\\t\t\nGeotab issues\t\t\n1\tTRK-103\t\n1\tTRK-104\t\n2\tTRK-999\t\n7\t\t\nDown Trucks\t\t\n1\tTRK-104\tBrake repair\n2\t\t\n";
+    let (updated, changes) = parse_issue_report(report, &fleet, &settings).unwrap();
+    assert_eq!(updated["TRK-101"].status, TruckStatus::OnHold);
+    assert_eq!(updated["TRK-101"].note, "Awaiting inspection");
+    assert!(updated["TRK-103"].flagged);
+    assert_eq!(updated["TRK-103"].status, TruckStatus::Active);
+    assert_eq!(updated["TRK-104"].status, TruckStatus::Down);
+    assert!(updated["TRK-104"].flagged);
+    assert_eq!(updated["TRK-104"].note, "Brake repair");
+    assert_eq!(updated["TRK-105"].status, TruckStatus::Active);
+    assert_eq!(updated["TRK-105"].note, "");
+    assert!(!updated["TRK-105"].flagged);
+    assert_eq!(updated["TRK-106"].status, TruckStatus::Active);
+    assert_eq!(updated["TRK-106"].note, "");
+    assert!(!updated["TRK-102"].flagged);
+    assert!(changes
+        .iter()
+        .any(|c| c.contains("TRK-999") && c.contains("Not in Fleet")));
 }
 
 #[test]

@@ -281,8 +281,10 @@ enum ReportSection {
 /// - Flagged: `"geotab issues"`, `"telematics"`, `"telematics / eld"`, or `settings.issue_flag_label`
 /// - Down: `"down trucks"`
 ///
-/// Previously blocked (`OnHold`/`Down`) or `flagged` trucks missing from the report remain
-/// blocked/flagged with a clear notice so nothing is silently cleared.
+/// The pasted report is authoritative: for each section present in the report, trucks not
+/// listed under it are cleared back to `Active` / unflagged. Sections absent from the report
+/// leave their state untouched. Blank/placeholder rows are skipped and unknown trucks are
+/// reported as notices instead of aborting the import.
 pub fn parse_issue_report(
     text: &str,
     fleet: &BTreeMap<String, Truck>,
@@ -291,6 +293,7 @@ pub fn parse_issue_report(
     let mut found: HashMap<String, HashSet<ReportSection>> = HashMap::new();
     let mut notes: HashMap<(String, ReportSection), String> = HashMap::new();
     let mut seen: HashSet<ReportSection> = HashSet::new();
+    let mut unknown_notices: Vec<String> = Vec::new();
     let mut current_section: Option<ReportSection> = None;
 
     let custom_flag_heading = normalize_key(&settings.issue_flag_label);
@@ -324,28 +327,45 @@ pub fn parse_issue_report(
             ));
         };
 
-        if cells.len() > 1 && cells[0].len() < 4 && cells[0].chars().all(|c| c.is_ascii_digit()) {
+        if cells.len() == 1 && cells[0].contains(char::is_whitespace) {
+            let joined = cells.remove(0);
+            cells = joined.split_whitespace().map(str::to_string).collect();
+        }
+
+        if is_row_index_cell(&cells[0]) {
+            if cells.len() == 1 {
+                continue;
+            }
             cells.remove(0);
+        }
+
+        if cells.is_empty() || is_blank_or_placeholder_cell(&cells[0]) {
+            continue;
         }
 
         let truck_id = cells[0].trim().to_uppercase();
         if !fleet.contains_key(&truck_id) {
-            return Err(CoreError::Validation(format!(
-                "Unknown issue row or truck {truck_id}. Add the truck in Fleet first."
-            )));
+            unknown_notices.push(format!(
+                "{truck_id}   Not in Fleet • skipped (add in Fleet first)"
+            ));
+            continue;
         }
 
         found.entry(truck_id.clone()).or_default().insert(sec);
-        if sec != ReportSection::Flagged {
-            let note = cells[1..].join(" ");
-            notes.insert((truck_id, sec), note);
-        }
+        let note = cells[1..].join(" ");
+        notes.insert((truck_id, sec), note);
     }
 
-    if seen.len() != 3 {
+    if seen.is_empty() {
         return Err(CoreError::Validation(format!(
             "Include Out of assignment, {} and Down Trucks headings.",
             settings.issue_flag_label
+        )));
+    }
+    if found.is_empty() && !unknown_notices.is_empty() {
+        return Err(CoreError::Validation(format!(
+            "No matching trucks found in Fleet ({} unknown). Add trucks in Fleet first.",
+            unknown_notices.len()
         )));
     }
 
@@ -358,37 +378,50 @@ pub fn parse_issue_report(
         let has_hold = flags.is_some_and(|s| s.contains(&ReportSection::OnHold));
         let has_flagged = flags.is_some_and(|s| s.contains(&ReportSection::Flagged));
 
-        let next_status = if has_down {
-            TruckStatus::Down
-        } else if has_hold {
-            TruckStatus::OnHold
-        } else {
-            TruckStatus::Active
-        };
-
-        if next_status == TruckStatus::Active && truck.status != TruckStatus::Active {
-            changes.push(format!(
-                "{id}   Missing from report • still blocked, clear in Fleet"
-            ));
-        } else {
-            let sec_key = match next_status {
-                TruckStatus::Down => Some(ReportSection::Down),
-                TruckStatus::OnHold => Some(ReportSection::OnHold),
-                TruckStatus::Active => None,
-            };
-            truck.status = next_status;
-            truck.note = sec_key
-                .and_then(|sec| notes.get(&(id.clone(), sec)).cloned())
+        let prev_status = truck.status;
+        if has_down {
+            truck.status = TruckStatus::Down;
+            truck.note = notes
+                .get(&(id.clone(), ReportSection::Down))
+                .cloned()
                 .unwrap_or_default();
+        } else if has_hold {
+            truck.status = TruckStatus::OnHold;
+            truck.note = notes
+                .get(&(id.clone(), ReportSection::OnHold))
+                .cloned()
+                .unwrap_or_default();
+        } else if (prev_status == TruckStatus::Down && seen.contains(&ReportSection::Down))
+            || (prev_status == TruckStatus::OnHold && seen.contains(&ReportSection::OnHold))
+        {
+            truck.status = TruckStatus::Active;
+            truck.note = if has_flagged {
+                notes
+                    .get(&(id.clone(), ReportSection::Flagged))
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            changes.push(format!("{id}   Back to Active"));
+        } else if has_flagged {
+            if let Some(flag_note) = notes
+                .get(&(id.clone(), ReportSection::Flagged))
+                .filter(|n| !n.is_empty())
+            {
+                truck.note = flag_note.clone();
+            }
         }
 
-        if truck.flagged && !has_flagged {
-            changes.push(format!(
-                "{id}   {} missing • verify and clear in Fleet",
-                settings.issue_flag_label
-            ));
+        let prev_flagged = truck.flagged;
+        if seen.contains(&ReportSection::Flagged) {
+            truck.flagged = has_flagged;
+            if prev_flagged && !has_flagged {
+                changes.push(format!("{id}   {} cleared", settings.issue_flag_label));
+            }
+        } else if has_flagged {
+            truck.flagged = true;
         }
-        truck.flagged |= has_flagged;
 
         if flags.is_some() {
             let flag_suffix = if truck.flagged {
@@ -403,7 +436,20 @@ pub fn parse_issue_report(
         }
     }
 
+    changes.extend(unknown_notices);
     Ok((updated, changes))
+}
+
+fn is_blank_or_placeholder_cell(s: &str) -> bool {
+    let t = s.trim();
+    if t.is_empty() || !t.chars().any(|c| c.is_ascii_alphanumeric()) {
+        return true;
+    }
+    matches!(t.to_lowercase().as_str(), "none" | "n/a" | "na")
+}
+
+fn is_row_index_cell(s: &str) -> bool {
+    !s.is_empty() && s.len() < 4 && s.chars().all(|c| c.is_ascii_digit())
 }
 
 #[derive(Deserialize)]
