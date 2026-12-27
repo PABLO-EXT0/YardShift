@@ -122,6 +122,11 @@ pub struct DispatchSettings {
     pub reuse_hour_pairs: Vec<(u8, u8)>,
     pub retention_days: u32,
     pub driver_rules: Vec<DriverRule>,
+    pub ntfy_enabled: bool,
+    pub ntfy_server_url: String,
+    pub ntfy_topic: String,
+    pub ntfy_priority: u8,
+    pub ntfy_lead_minutes: u16,
 }
 
 impl Default for DispatchSettings {
@@ -137,6 +142,11 @@ impl Default for DispatchSettings {
             reuse_hour_pairs: vec![(4, 19), (4, 21), (4, 23)],
             retention_days: 14,
             driver_rules: Vec::new(),
+            ntfy_enabled: false,
+            ntfy_server_url: "https://ntfy.sh".to_string(),
+            ntfy_topic: String::new(),
+            ntfy_priority: 5,
+            ntfy_lead_minutes: 0,
         }
     }
 }

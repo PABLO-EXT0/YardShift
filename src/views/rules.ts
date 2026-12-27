@@ -7,6 +7,7 @@ import {
   doInstallUpdate,
   doLoadBackups,
   doRestoreBackup,
+  doTestNtfy,
   doUpdateSettings,
   escapeHtml,
   showToast,
@@ -24,6 +25,8 @@ export function renderRulesView(container: HTMLElement): void {
 
   const s = snap.data.settings;
   const upd = state.updateInfo;
+  const ntfyPriority = [3, 4, 5].includes(Number(s.ntfy_priority)) ? Number(s.ntfy_priority) : 5;
+  const isAndroid = typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent);
 
   container.innerHTML = `
     <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:16px;">
@@ -110,6 +113,47 @@ export function renderRulesView(container: HTMLElement): void {
         </div>
       </section>
     </form>
+
+    <div class="cards-grid" style="margin-top:16px;">
+      <section class="card" id="ntfy-card">
+        <div>
+          <h2 class="card-title">Phone arrival alerts (ntfy)</h2>
+          <p class="card-desc">Get a phone alert when a driver is due to arrive.</p>
+        </div>
+        ${isAndroid ? `<p class="field-hint">Arrival alerts run from YardShift on your desktop and push to your phone through ntfy.</p>` : ''}
+        <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;">
+          <input type="checkbox" id="ntfy-enabled"${s.ntfy_enabled ? ' checked' : ''} />
+          <span>Enable arrival alerts on this desktop</span>
+        </label>
+        <div class="form-grid">
+          <label class="field">
+            <span class="field-label">ntfy topic</span>
+            <input class="input" id="ntfy-topic" type="text" placeholder="Paste your ntfy topic name" value="${escapeHtml(s.ntfy_topic ?? '')}" />
+          </label>
+          <label class="field">
+            <span class="field-label">Notify minutes before arrival</span>
+            <input class="input tabular" id="ntfy-lead" type="number" min="0" max="60" value="${s.ntfy_lead_minutes ?? 0}" />
+            <span class="field-hint">0 sends right at the driver's requested time, e.g. 16:15</span>
+          </label>
+          <label class="field">
+            <span class="field-label">Alert priority</span>
+            <select class="input" id="ntfy-priority">
+              <option value="3"${ntfyPriority === 3 ? ' selected' : ''}>Normal</option>
+              <option value="4"${ntfyPriority === 4 ? ' selected' : ''}>High</option>
+              <option value="5"${ntfyPriority === 5 ? ' selected' : ''}>Urgent (rings loudly)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">ntfy server</span>
+            <input class="input" id="ntfy-server" type="text" value="${escapeHtml(s.ntfy_server_url || 'https://ntfy.sh')}" />
+          </label>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn" id="btn-ntfy-test">Send test alert</button>
+          <button type="button" class="btn btn-primary" id="btn-ntfy-save">Save alert settings</button>
+        </div>
+      </section>
+    </div>
 
     <div class="cards-grid" style="margin-top:16px;">
       <section class="card">
@@ -213,6 +257,25 @@ export function renderRulesView(container: HTMLElement): void {
     btn.addEventListener('click', () => btn.closest('tr')?.remove());
   });
 
+  const readNtfy = () => {
+    const q = (id: string) => container.querySelector(id) as HTMLInputElement;
+    const lead = Math.min(60, Math.max(0, Math.round(Number(q('#ntfy-lead').value) || 0)));
+    return {
+      ntfy_enabled: q('#ntfy-enabled').checked,
+      ntfy_topic: q('#ntfy-topic').value.trim(),
+      ntfy_lead_minutes: lead,
+      ntfy_priority: Number(q('#ntfy-priority').value) || 5,
+      ntfy_server_url: q('#ntfy-server').value.trim() || 'https://ntfy.sh',
+    };
+  };
+  container.querySelector('#btn-ntfy-test')?.addEventListener('click', () => {
+    const n = readNtfy();
+    void doTestNtfy(n.ntfy_server_url, n.ntfy_topic, n.ntfy_priority);
+  });
+  container.querySelector('#btn-ntfy-save')?.addEventListener('click', () => {
+    void doUpdateSettings({ ...s, ...readNtfy() });
+  });
+
   // Save dispatch rules
   const form = container.querySelector('#rules-form') as HTMLFormElement;
   form.addEventListener('submit', async (e) => {
@@ -264,7 +327,13 @@ export function renderRulesView(container: HTMLElement): void {
       reuse_hour_pairs: s.reuse_hour_pairs,
       retention_days: s.retention_days,
       driver_rules,
+      ntfy_enabled: s.ntfy_enabled,
+      ntfy_server_url: s.ntfy_server_url,
+      ntfy_topic: s.ntfy_topic,
+      ntfy_priority: s.ntfy_priority,
+      ntfy_lead_minutes: s.ntfy_lead_minutes,
     };
+    Object.assign(nextSettings, readNtfy());
     await doUpdateSettings(nextSettings);
   });
 

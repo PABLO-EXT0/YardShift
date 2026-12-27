@@ -28,6 +28,7 @@ import {
   syncStartServer,
   syncStopServer,
   syncUnpair,
+  testNtfyNotification,
   undo,
   updateAssignmentRow,
   updateSettings,
@@ -578,7 +579,7 @@ export const state: AppState = {
   updateInfo: null,
   updateBusy: false,
   lastIssuesSummary: [],
-  appVersion: '0.1.5',
+  appVersion: '0.1.6',
 };
 
 export function subscribe(listener: () => void): () => void {
@@ -1036,6 +1037,17 @@ export async function doUpdateSettings(settings: DispatchSettings): Promise<bool
   applyMutation(res, state.date);
   showToast('Dispatch rules saved', 'accent');
   return true;
+}
+
+export async function doTestNtfy(serverUrl: string, topic: string, priority: number): Promise<boolean> {
+  try {
+    const msg = await testNtfyNotification({ server_url: serverUrl, topic, priority });
+    showToast(msg || 'Test alert sent', 'accent');
+    return true;
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : String(err), 'danger', { durationMs: 4500 });
+    return false;
+  }
 }
 
 export async function doLoadBackups(): Promise<void> {

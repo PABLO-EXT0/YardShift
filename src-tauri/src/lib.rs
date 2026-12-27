@@ -1,4 +1,5 @@
 pub mod commands;
+pub mod ntfy;
 pub mod state;
 pub mod updater;
 

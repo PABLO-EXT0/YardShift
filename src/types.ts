@@ -33,6 +33,11 @@ export interface DispatchSettings {
   reuse_hour_pairs: Array<[number, number]>;
   retention_days: number;
   driver_rules: DriverRule[];
+  ntfy_enabled?: boolean;
+  ntfy_server_url?: string;
+  ntfy_topic?: string;
+  ntfy_priority?: number;
+  ntfy_lead_minutes?: number;
 }
 
 export interface AssignmentRow {

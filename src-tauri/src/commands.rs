@@ -1312,3 +1312,20 @@ mod pairing_race_tests {
         handle.shutdown().await;
     }
 }
+
+#[tauri::command]
+pub async fn test_ntfy_notification(
+    server_url: String,
+    topic: String,
+    priority: u8,
+) -> Result<String, String> {
+    crate::ntfy::send_ntfy_push(
+        &server_url,
+        &topic,
+        "YardShift test",
+        "Test alert from YardShift.",
+        priority,
+    )
+    .await?;
+    Ok("Test alert sent to ntfy.".to_string())
+}

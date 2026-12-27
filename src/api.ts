@@ -65,6 +65,11 @@ function defaultSettings(): DispatchSettings {
     ],
     retention_days: 14,
     driver_rules: [],
+    ntfy_enabled: false,
+    ntfy_server_url: 'https://ntfy.sh',
+    ntfy_topic: '',
+    ntfy_priority: 5,
+    ntfy_lead_minutes: 0,
   };
 }
 
@@ -829,6 +834,21 @@ export async function updateSettings(input: UpdateSettingsInput): Promise<Mutati
   previewStore.data.settings = cloneData(input.settings);
   bumpRevision();
   return buildResult(todayIso(), 'Settings saved');
+}
+
+export async function testNtfyNotification(input: {
+  server_url: string;
+  topic: string;
+  priority: number;
+}): Promise<string> {
+  if (isTauriRuntime()) {
+    return invoke<string>('test_ntfy_notification', {
+      serverUrl: input.server_url,
+      topic: input.topic,
+      priority: input.priority,
+    });
+  }
+  return 'Preview mode: test alerts are only sent from the YardShift desktop app.';
 }
 
 export async function copyTrucks(input: CopyTrucksInput): Promise<string> {
