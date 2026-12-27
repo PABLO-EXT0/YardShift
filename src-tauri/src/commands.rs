@@ -1139,6 +1139,7 @@ pub async fn sync_now(
     state: State<'_, AppState>,
     peer_id: Option<String>,
 ) -> Result<SyncNowResponse, String> {
+    state.refresh_peers_from_server().await;
     let (identity, local_endpoint, targets, initial_data) = {
         let inner = state.lock_inner()?;
         let meta = state.lock_sync_meta()?;
@@ -1226,7 +1227,8 @@ pub async fn sync_now(
 }
 
 #[tauri::command]
-pub fn sync_status(state: State<'_, AppState>) -> Result<SyncStatusResponse, String> {
+pub async fn sync_status(state: State<'_, AppState>) -> Result<SyncStatusResponse, String> {
+    state.refresh_peers_from_server().await;
     let inner = state.lock_inner()?;
     let meta = state.lock_sync_meta()?;
     Ok(SyncStatusResponse {
@@ -1243,7 +1245,8 @@ pub fn sync_status(state: State<'_, AppState>) -> Result<SyncStatusResponse, Str
 }
 
 #[tauri::command]
-pub fn sync_list_peers(state: State<'_, AppState>) -> Result<Vec<PeerRecord>, String> {
+pub async fn sync_list_peers(state: State<'_, AppState>) -> Result<Vec<PeerRecord>, String> {
+    state.refresh_peers_from_server().await;
     let inner = state.lock_inner()?;
     Ok(inner.peers.list())
 }
@@ -1253,6 +1256,7 @@ pub async fn sync_unpair(
     state: State<'_, AppState>,
     device_id: String,
 ) -> Result<Vec<PeerRecord>, String> {
+    state.refresh_peers_from_server().await;
     let (updated_peers, list) = {
         let mut inner = state.lock_inner()?;
         inner

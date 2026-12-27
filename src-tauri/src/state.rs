@@ -119,6 +119,21 @@ impl AppState {
         }
     }
 
+    pub async fn refresh_peers_from_server(&self) {
+        let server_peers = {
+            let guard = self.sync_server.lock().await;
+            match guard.as_ref() {
+                Some(handle) => Some(handle.state.peers.read().await.clone()),
+                None => None,
+            }
+        };
+        if let Some(latest) = server_peers {
+            if let Ok(mut inner) = self.lock_inner() {
+                inner.peers = latest;
+            }
+        }
+    }
+
     pub async fn sync_peers_to_server(&self, latest: PeerStore) {
         let guard = self.sync_server.lock().await;
         if let Some(handle) = guard.as_ref() {

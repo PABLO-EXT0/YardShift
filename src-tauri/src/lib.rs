@@ -3,7 +3,7 @@ pub mod ntfy;
 pub mod state;
 pub mod updater;
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use yardshift_sync::server::start_server;
 use yardshift_sync::{SyncServerConfig, SyncState, DEFAULT_SYNC_PORT};
 
@@ -190,7 +190,50 @@ pub fn run() {
                             meta.tailscale_ip = tailscale_ip;
                             meta.last_error = None;
                         }
+                        let mut peers_rx = handle.state.subscribe_peers();
+                        let mut rev_rx = handle.state.subscribe_revision();
+                        let server_state = handle.state.clone();
                         *managed.sync_server.lock().await = Some(handle);
+
+                        let peers_app = app_handle.clone();
+                        let peers_state = server_state.clone();
+                        tauri::async_runtime::spawn(async move {
+                            while peers_rx.changed().await.is_ok() {
+                                let latest = peers_state.peers.read().await.clone();
+                                let m = peers_app.state::<AppState>();
+                                if let Ok(mut inner) = m.lock_inner() {
+                                    inner.peers = latest;
+                                }
+                                if let Ok(mut meta) = m.lock_sync_meta() {
+                                    meta.last_error = None;
+                                }
+                                let _ = peers_app.emit("yardshift:peers-changed", ());
+                            }
+                        });
+
+                        let data_app = app_handle.clone();
+                        tauri::async_runtime::spawn(async move {
+                            while rev_rx.changed().await.is_ok() {
+                                let latest = server_state.data.read().await.clone();
+                                let m = data_app.state::<AppState>();
+                                let changed = match m.lock_inner() {
+                                    Ok(mut inner) => {
+                                        if latest.revision > inner.data.revision {
+                                            let mut data = latest;
+                                            let _ = m.persist_data(&mut data);
+                                            inner.data = data;
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                    Err(_) => false,
+                                };
+                                if changed {
+                                    let _ = data_app.emit("yardshift:data-changed", ());
+                                }
+                            }
+                        });
                     }
                     Err(err) => {
                         if let Ok(mut meta) = managed.lock_sync_meta() {

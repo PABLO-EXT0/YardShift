@@ -225,6 +225,7 @@ pub struct SyncState {
     replay_cache: Arc<Mutex<ReplayCache>>,
     ws_semaphore: Arc<Semaphore>,
     rev_tx: watch::Sender<u64>,
+    peers_tx: watch::Sender<u64>,
 }
 
 impl SyncState {
@@ -235,6 +236,7 @@ impl SyncState {
         initial_data: FleetData,
     ) -> Self {
         let (rev_tx, _) = watch::channel(initial_data.revision);
+        let (peers_tx, _) = watch::channel(0u64);
         Self {
             identity,
             device_name: device_name.into(),
@@ -245,7 +247,12 @@ impl SyncState {
             replay_cache: Arc::new(Mutex::new(ReplayCache::new())),
             ws_semaphore: Arc::new(Semaphore::new(MAX_WS_CONNECTIONS)),
             rev_tx,
+            peers_tx,
         }
+    }
+
+    pub fn subscribe_peers(&self) -> watch::Receiver<u64> {
+        self.peers_tx.subscribe()
     }
 
     pub async fn start_pairing_session(
@@ -417,6 +424,7 @@ async fn handle_pair(State(state): State<SyncState>, Json(req): Json<PairRequest
     if let Err(err) = state.peers.write().await.upsert(record) {
         return error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string());
     }
+    state.peers_tx.send_modify(|n| *n = n.saturating_add(1));
 
     (
         StatusCode::OK,

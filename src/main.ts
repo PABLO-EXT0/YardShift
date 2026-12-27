@@ -10,12 +10,14 @@ import {
   changeDate,
   dismissToast,
   doCopyTrucks,
+  doLoadSyncStatus,
   doReorderRow,
   doUndo,
   escapeHtml,
   loadBoard,
   setMotionPrefListener,
   setView,
+  showToast,
   state,
   subscribe,
   syncReducedMotionClass,
@@ -319,3 +321,18 @@ window.addEventListener('keydown', (e) => {
 // Initial load
 render();
 void loadBoard(state.date);
+
+if (isTauriRuntime()) {
+  void (async () => {
+    const { listen } = await import('@tauri-apps/api/event');
+    await listen('yardshift:peers-changed', () => {
+      void doLoadSyncStatus();
+      showToast('Device paired', 'accent');
+      window.dispatchEvent(new CustomEvent('ys:peer-paired'));
+    });
+    await listen('yardshift:data-changed', () => {
+      void loadBoard(state.date);
+      showToast('Synced from paired device', 'accent');
+    });
+  })().catch(() => {});
+}

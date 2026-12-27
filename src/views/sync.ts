@@ -6,6 +6,7 @@ import { icon } from '../icons';
 import jsQR from 'jsqr';
 import {
   doCreatePairingOffer,
+  doLoadSyncStatus,
   doPairDevice,
   doStartSyncServer,
   doSyncNow,
@@ -21,6 +22,33 @@ let scanning = false;
 let stream: MediaStream | null = null;
 let scanTimer: number | null = null;
 let busy = false;
+let pollTimer: number | null = null;
+let peerListenerAdded = false;
+
+function stopPoll(): void {
+  if (pollTimer !== null) {
+    window.clearInterval(pollTimer);
+    pollTimer = null;
+  }
+}
+
+function startPoll(container: HTMLElement): void {
+  if (pollTimer !== null) return;
+  const startCount = state.syncStatus?.peers.length ?? 0;
+  pollTimer = window.setInterval(() => {
+    if (!showQr || !container.isConnected || state.view !== 'sync') {
+      stopPoll();
+      return;
+    }
+    void doLoadSyncStatus().then(() => {
+      if ((state.syncStatus?.peers.length ?? 0) > startCount) {
+        showQr = false;
+        stopPoll();
+        rerender();
+      }
+    });
+  }, 2000);
+}
 
 function stopCamera(): void {
   scanning = false;
@@ -113,6 +141,14 @@ async function pairFromFile(file: File): Promise<void> {
 }
 
 export function renderSyncView(container: HTMLElement): void {
+  if (!peerListenerAdded) {
+    peerListenerAdded = true;
+    window.addEventListener('ys:peer-paired', () => {
+      showQr = false;
+      stopPoll();
+      rerender();
+    });
+  }
   const s = state.syncStatus;
   const offer = state.pairingOffer;
   const peers = s?.peers ?? [];
@@ -207,6 +243,9 @@ export function renderSyncView(container: HTMLElement): void {
   } else if (stream) {
     stopCamera();
   }
+
+  if (qrVisible) startPoll(container);
+  else stopPoll();
 
   container.querySelector('#btn-sync-now')?.addEventListener('click', () => void doSyncNow());
   container.querySelector('#btn-generate-qr')?.addEventListener('click', () => void generate());
