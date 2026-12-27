@@ -159,6 +159,11 @@ pub fn run() {
             let app_handle = app.handle().clone();
             app.manage(app_state);
 
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            {
+                ntfy::spawn_arrival_watcher(app.handle().clone());
+            }
+
             tauri::async_runtime::spawn(async move {
                 let sync_state = SyncState::new(identity, device_name.clone(), peers, initial_data);
                 let primary_cfg = SyncServerConfig::new(DEFAULT_SYNC_PORT, device_name.clone());
@@ -278,6 +283,7 @@ pub fn run() {
             commands::sync_unpair,
             commands::check_for_updates,
             commands::install_update,
+            commands::test_ntfy_notification,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
