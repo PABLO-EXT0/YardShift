@@ -127,6 +127,7 @@ pub struct DispatchSettings {
     pub ntfy_topic: String,
     pub ntfy_priority: u8,
     pub ntfy_lead_minutes: u16,
+    pub ntfy_timezone: String,
 }
 
 impl Default for DispatchSettings {
@@ -147,6 +148,7 @@ impl Default for DispatchSettings {
             ntfy_topic: String::new(),
             ntfy_priority: 5,
             ntfy_lead_minutes: 0,
+            ntfy_timezone: "America/Chicago".to_string(),
         }
     }
 }

@@ -26,6 +26,7 @@ export function renderRulesView(container: HTMLElement): void {
   const s = snap.data.settings;
   const upd = state.updateInfo;
   const ntfyPriority = [3, 4, 5].includes(Number(s.ntfy_priority)) ? Number(s.ntfy_priority) : 5;
+  const ntfyTimezone = (s.ntfy_timezone ?? '').trim() || 'America/Chicago';
   const isAndroid = typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent);
 
   container.innerHTML = `
@@ -133,7 +134,17 @@ export function renderRulesView(container: HTMLElement): void {
           <label class="field">
             <span class="field-label">Notify minutes before arrival</span>
             <input class="input tabular" id="ntfy-lead" type="number" min="0" max="60" value="${s.ntfy_lead_minutes ?? 0}" />
-            <span class="field-hint">0 sends right at the driver's requested time, e.g. 16:15</span>
+            <span class="field-hint">0 sends right at the driver's requested time, e.g. 16:15. Converted automatically to your local time</span>
+          </label>
+          <label class="field">
+            <span class="field-label">Schedule timezone</span>
+            <select class="input" id="ntfy-timezone" name="ntfy_timezone">
+              <option value="America/Chicago"${ntfyTimezone === 'America/Chicago' ? ' selected' : ''}>Central Time (US — CST/CDT)</option>
+              <option value="America/New_York"${ntfyTimezone === 'America/New_York' ? ' selected' : ''}>Eastern Time (US — EST/EDT)</option>
+              <option value="America/Denver"${ntfyTimezone === 'America/Denver' ? ' selected' : ''}>Mountain Time (US — MST/MDT)</option>
+              <option value="America/Los_Angeles"${ntfyTimezone === 'America/Los_Angeles' ? ' selected' : ''}>Pacific Time (US — PST/PDT)</option>
+              <option value="local"${ntfyTimezone === 'local' ? ' selected' : ''}>My computer's local time</option>
+            </select>
           </label>
           <label class="field">
             <span class="field-label">Alert priority</span>
@@ -258,14 +269,16 @@ export function renderRulesView(container: HTMLElement): void {
   });
 
   const readNtfy = () => {
-    const q = (id: string) => container.querySelector(id) as HTMLInputElement;
+    const q = (id: string) => container.querySelector(id) as HTMLInputElement | HTMLSelectElement;
+    const enabled = container.querySelector('#ntfy-enabled') as HTMLInputElement;
     const lead = Math.min(60, Math.max(0, Math.round(Number(q('#ntfy-lead').value) || 0)));
     return {
-      ntfy_enabled: q('#ntfy-enabled').checked,
+      ntfy_enabled: enabled.checked,
       ntfy_topic: q('#ntfy-topic').value.trim(),
       ntfy_lead_minutes: lead,
       ntfy_priority: Number(q('#ntfy-priority').value) || 5,
       ntfy_server_url: q('#ntfy-server').value.trim() || 'https://ntfy.sh',
+      ntfy_timezone: q('#ntfy-timezone').value.trim() || 'America/Chicago',
     };
   };
   container.querySelector('#btn-ntfy-test')?.addEventListener('click', () => {
@@ -332,6 +345,7 @@ export function renderRulesView(container: HTMLElement): void {
       ntfy_topic: s.ntfy_topic,
       ntfy_priority: s.ntfy_priority,
       ntfy_lead_minutes: s.ntfy_lead_minutes,
+      ntfy_timezone: s.ntfy_timezone,
     };
     Object.assign(nextSettings, readNtfy());
     await doUpdateSettings(nextSettings);

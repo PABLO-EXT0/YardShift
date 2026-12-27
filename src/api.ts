@@ -72,6 +72,7 @@ function defaultSettings(): DispatchSettings {
     ntfy_topic: '',
     ntfy_priority: 5,
     ntfy_lead_minutes: 0,
+    ntfy_timezone: 'America/Chicago',
   };
 }
 

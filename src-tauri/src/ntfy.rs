@@ -3,6 +3,39 @@ use std::time::Duration;
 use yardshift_core::AssignmentRow;
 
 pub const DEFAULT_NTFY_SERVER: &str = "https://ntfy.sh";
+pub const DEFAULT_NTFY_TIMEZONE: &str = "America/Chicago";
+
+/// Resolves the current schedule date (`YYYY-MM-DD`), minute-of-day (`0..1439`),
+/// and timezone abbreviation for a given UTC instant and configured timezone name.
+///
+/// - `"local"` (case-insensitive) uses the system's local timezone and returns `""` for the abbreviation.
+/// - Blank or invalid names default to `America/Chicago`.
+pub fn resolve_schedule_clock(
+    utc_now: chrono::DateTime<chrono::Utc>,
+    tz_name: &str,
+) -> (String, i32, String) {
+    use chrono::Timelike;
+
+    let trimmed = tz_name.trim();
+    if trimmed.eq_ignore_ascii_case("local") {
+        let local = utc_now.with_timezone(&chrono::Local);
+        return (
+            local.format("%Y-%m-%d").to_string(),
+            (local.hour() * 60 + local.minute()) as i32,
+            String::new(),
+        );
+    }
+
+    let tz: chrono_tz::Tz = trimmed
+        .parse::<chrono_tz::Tz>()
+        .unwrap_or(chrono_tz::America::Chicago);
+    let dt = utc_now.with_timezone(&tz);
+    (
+        dt.format("%Y-%m-%d").to_string(),
+        (dt.hour() * 60 + dt.minute()) as i32,
+        dt.format("%Z").to_string(),
+    )
+}
 
 /// Parses `16:15`, `4:15 PM`, `4:15pm`, `16:15:00`, `1615` into `(hour, minute)`.
 pub fn parse_requested_time_hm(raw: &str) -> Option<(u32, u32)> {
@@ -76,7 +109,24 @@ pub fn validate_ntfy_target(server_url: &str, topic: &str) -> Result<String, Str
 }
 
 pub fn format_arrival_body(row: &AssignmentRow) -> String {
-    let mut body = format!("{} is expected at {}", row.name.trim(), row.time.trim());
+    format_arrival_body_with_tz(row, "", "")
+}
+
+pub fn format_arrival_body_with_tz(row: &AssignmentRow, tz_abbr: &str, local_hhmm: &str) -> String {
+    let time_str = row.time.trim();
+    let tz = tz_abbr.trim();
+    let local = local_hhmm.trim();
+    let mut body = if tz.is_empty() {
+        format!("{} is expected at {time_str}", row.name.trim())
+    } else {
+        let schedule_hhmm =
+            parse_requested_time_hm(time_str).map(|(h, m)| format!("{h:02}:{m:02}"));
+        let mut s = format!("{} is expected at {time_str} {tz}", row.name.trim());
+        if !local.is_empty() && schedule_hhmm.as_deref() != Some(local) {
+            s.push_str(&format!(" ({local} your time)"));
+        }
+        s
+    };
     let truck = row.truck.trim();
     let route = row.route.trim();
     let mut parts = Vec::new();
@@ -131,39 +181,45 @@ pub async fn send_ntfy_push(
 pub fn spawn_arrival_watcher(app_handle: tauri::AppHandle) {
     use std::collections::HashSet;
 
-    use chrono::{Local, Timelike};
+    use chrono::{Local, Utc};
     use tauri::Manager;
 
     use crate::state::AppState;
 
     tauri::async_runtime::spawn(async move {
         let mut sent: HashSet<(String, usize, String, String)> = HashSet::new();
-        let mut current_date = String::new();
+        let mut current_date_key = String::new();
         loop {
             tokio::time::sleep(Duration::from_secs(15)).await;
-            let now = Local::now();
-            let today = now.format("%Y-%m-%d").to_string();
-            let now_min = (now.hour() * 60 + now.minute()) as i32;
-            let first_tick = today != current_date;
-            if first_tick {
-                sent.clear();
-                current_date = today.clone();
-            }
-
-            let (settings, rows) = {
+            let utc_now = Utc::now();
+            let settings = {
                 let state = app_handle.state::<AppState>();
                 let Ok(inner) = state.lock_inner() else {
                     continue;
                 };
-                (
-                    inner.data.settings.clone(),
-                    inner
-                        .data
-                        .days
-                        .get(&today)
-                        .map(|d| d.rows.clone())
-                        .unwrap_or_default(),
-                )
+                inner.data.settings.clone()
+            };
+            let (today, now_min, tz_abbr) =
+                resolve_schedule_clock(utc_now, &settings.ntfy_timezone);
+            let local_hhmm = utc_now.with_timezone(&Local).format("%H:%M").to_string();
+            let date_key = format!("{today}@{}", settings.ntfy_timezone.trim());
+            let first_tick = date_key != current_date_key;
+            if first_tick {
+                sent.clear();
+                current_date_key = date_key;
+            }
+
+            let rows = {
+                let state = app_handle.state::<AppState>();
+                let Ok(inner) = state.lock_inner() else {
+                    continue;
+                };
+                inner
+                    .data
+                    .days
+                    .get(&today)
+                    .map(|d| d.rows.clone())
+                    .unwrap_or_default()
             };
             if !settings.ntfy_enabled || settings.ntfy_topic.trim().is_empty() {
                 // Still skip past rows so enabling mid-day does not spam.
@@ -207,7 +263,7 @@ pub fn spawn_arrival_watcher(app_handle: tauri::AppHandle) {
                 let server = settings.ntfy_server_url.clone();
                 let topic = settings.ntfy_topic.clone();
                 let prio = settings.ntfy_priority;
-                let body = format_arrival_body(row);
+                let body = format_arrival_body_with_tz(row, &tz_abbr, &local_hhmm);
                 let title = "Driver arriving".to_string();
                 tauri::async_runtime::spawn(async move {
                     if let Err(e) = send_ntfy_push(&server, &topic, &title, &body, prio).await {
@@ -303,5 +359,65 @@ mod tests {
             format_arrival_body(&row),
             "Sam is expected at 16:15 (Truck T12 · Long-haul)"
         );
+    }
+
+    #[test]
+    fn formats_body_with_tz() {
+        let row = AssignmentRow {
+            name: "Sam".into(),
+            time: "16:15".into(),
+            truck: "T12".into(),
+            route: "Long-haul".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            format_arrival_body_with_tz(&row, "CST", "00:15"),
+            "Sam is expected at 16:15 CST (00:15 your time) (Truck T12 · Long-haul)"
+        );
+        assert_eq!(
+            format_arrival_body_with_tz(&row, "CST", "16:15"),
+            "Sam is expected at 16:15 CST (Truck T12 · Long-haul)"
+        );
+        assert_eq!(
+            format_arrival_body_with_tz(&row, "", "00:15"),
+            "Sam is expected at 16:15 (Truck T12 · Long-haul)"
+        );
+    }
+
+    #[test]
+    fn resolves_schedule_clock_dst_and_fallback() {
+        use chrono::TimeZone;
+
+        // Winter CST (UTC-6): 2026-12-27 22:15 UTC -> 16:15 CST
+        let winter_utc = chrono::Utc
+            .with_ymd_and_hms(2026, 12, 27, 22, 15, 0)
+            .unwrap();
+        assert_eq!(
+            resolve_schedule_clock(winter_utc, "America/Chicago"),
+            ("2026-12-27".to_string(), 16 * 60 + 15, "CST".to_string())
+        );
+
+        // Summer CDT (UTC-5): 2026-07-15 21:15 UTC -> 16:15 CDT
+        let summer_utc = chrono::Utc
+            .with_ymd_and_hms(2026, 7, 15, 21, 15, 0)
+            .unwrap();
+        assert_eq!(
+            resolve_schedule_clock(summer_utc, "America/Chicago"),
+            ("2026-07-15".to_string(), 16 * 60 + 15, "CDT".to_string())
+        );
+
+        // Blank and invalid timezone names default to America/Chicago
+        assert_eq!(
+            resolve_schedule_clock(winter_utc, ""),
+            ("2026-12-27".to_string(), 16 * 60 + 15, "CST".to_string())
+        );
+        assert_eq!(
+            resolve_schedule_clock(winter_utc, "Not/A_Zone"),
+            ("2026-12-27".to_string(), 16 * 60 + 15, "CST".to_string())
+        );
+
+        // Local mode returns empty abbreviation
+        let (_, _, abbr) = resolve_schedule_clock(winter_utc, "local");
+        assert_eq!(abbr, "");
     }
 }

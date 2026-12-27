@@ -38,6 +38,7 @@ export interface DispatchSettings {
   ntfy_topic?: string;
   ntfy_priority?: number;
   ntfy_lead_minutes?: number;
+  ntfy_timezone?: string;
 }
 
 export interface AssignmentRow {

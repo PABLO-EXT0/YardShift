@@ -579,7 +579,7 @@ export const state: AppState = {
   updateInfo: null,
   updateBusy: false,
   lastIssuesSummary: [],
-  appVersion: '0.1.7',
+  appVersion: '0.1.8',
 };
 
 export function subscribe(listener: () => void): () => void {
