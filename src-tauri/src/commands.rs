@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
 use chrono::NaiveDate;
 use serde::Serialize;
@@ -11,6 +12,7 @@ use yardshift_core::{
     validate_issues, AssignmentRow, DaySchedule, DispatchSettings, FleetData, IssueSeverity,
     PasteMode, RowIssue, Truck, TruckStatus,
 };
+use yardshift_sync::server::HealthResponse;
 use yardshift_sync::{MergeSummary, PairingOffer, PeerRecord, SyncClient};
 
 use crate::state::{default_legacy_v05_path, has_legacy_v05_file, AppState};
@@ -925,37 +927,99 @@ pub async fn import_legacy_v05(
     Ok(latest)
 }
 
+fn unreachable_endpoint_message(candidates: &[String]) -> String {
+    format!(
+        "Could not reach the other device (tried {}). Make sure both devices are on the same Wi-Fi, YardShift is open on the other device, and if using Mullvad VPN, turn on 'Local network sharing' in Mullvad Settings (or pause VPN).",
+        candidates.join(", ")
+    )
+}
+
+/// Concurrently probe `GET <url>/health` across all candidate endpoints and return
+/// the first one responding `200 OK` with `HealthResponse.app == "yardshift"`.
+pub async fn pick_reachable_endpoint(candidates: &[String], timeout: Duration) -> Option<String> {
+    let client = reqwest::Client::builder().timeout(timeout).build().ok()?;
+    let mut set = tokio::task::JoinSet::new();
+
+    for raw in candidates {
+        let url = raw.trim().trim_end_matches('/').to_string();
+        if url.is_empty() {
+            continue;
+        }
+        let client = client.clone();
+        set.spawn(async move {
+            let health_url = format!("{url}/health");
+            let resp = client.get(&health_url).send().await.ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let bytes = resp.bytes().await.ok()?;
+            let health: HealthResponse = serde_json::from_slice(&bytes).ok()?;
+            if health.app == "yardshift" {
+                Some(url)
+            } else {
+                None
+            }
+        });
+    }
+
+    while let Some(res) = set.join_next().await {
+        if let Ok(Some(winner)) = res {
+            set.abort_all();
+            return Some(winner);
+        }
+    }
+    None
+}
+
 #[tauri::command]
 pub async fn sync_start_pairing(
     state: State<'_, AppState>,
     tailscale_hint: Option<String>,
 ) -> Result<PairingOffer, String> {
-    let endpoint_url = {
+    let port = {
         let meta = state.lock_sync_meta()?;
-        if let Some(ts) = tailscale_hint
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let port = meta.local_port.unwrap_or(yardshift_sync::DEFAULT_SYNC_PORT);
-            if ts.starts_with("http://") || ts.starts_with("https://") {
-                ts.trim_end_matches('/').to_string()
-            } else {
-                format!("http://{ts}:{port}")
-            }
+        meta.local_port.unwrap_or(yardshift_sync::DEFAULT_SYNC_PORT)
+    };
+    let (detected_primary, detected_ts, detected_alts) = crate::detect_reachable_endpoints(port);
+    {
+        let mut meta = state.lock_sync_meta()?;
+        meta.endpoint_url = detected_primary.clone();
+        meta.tailscale_ip = detected_ts.clone();
+    }
+
+    let trimmed_hint = tailscale_hint
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let (endpoint_url, alt_endpoints) = if let Some(ref ts) = trimmed_hint {
+        let hint_url = if ts.starts_with("http://") || ts.starts_with("https://") {
+            ts.trim_end_matches('/').to_string()
         } else {
-            meta.endpoint_url.clone()
+            format!("http://{ts}:{port}")
+        };
+        let mut alts = Vec::new();
+        for u in std::iter::once(detected_primary).chain(detected_alts) {
+            if u != hint_url && !alts.contains(&u) {
+                alts.push(u);
+            }
         }
+        (hint_url, alts)
+    } else {
+        (detected_primary, detected_alts)
     };
 
+    let offer_hint = trimmed_hint.or(detected_ts);
     let session = {
         let mut inner = state.lock_inner()?;
         let session = yardshift_sync::PairingSession::new(
             &inner.identity,
             state.device_name.clone(),
             endpoint_url,
-            tailscale_hint,
-        );
+            offer_hint,
+        )
+        .with_alt_endpoints(alt_endpoints);
         inner.pairing = Some(session.clone());
         session
     };
@@ -969,6 +1033,7 @@ pub async fn sync_start_pairing(
 pub async fn sync_pair_with_offer(
     state: State<'_, AppState>,
     endpoint_url: String,
+    alt_endpoints: Option<Vec<String>>,
     token: String,
     device_name: String,
     expected_pubkey_b64: Option<String>,
@@ -985,6 +1050,33 @@ pub async fn sync_pair_with_offer(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
+
+    let mut candidates: Vec<String> = Vec::new();
+    for raw in std::iter::once(endpoint_url.as_str()).chain(
+        alt_endpoints
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .map(String::as_str),
+    ) {
+        let trimmed = raw.trim().trim_end_matches('/').to_string();
+        if !trimmed.is_empty() && !candidates.contains(&trimmed) {
+            candidates.push(trimmed);
+        }
+    }
+
+    if candidates.is_empty() {
+        return Err("Pairing offer is missing endpoint_url".to_string());
+    }
+
+    let Some(winning_url) = pick_reachable_endpoint(&candidates, Duration::from_secs(4)).await
+    else {
+        let msg = unreachable_endpoint_message(&candidates);
+        if let Ok(mut meta) = state.lock_sync_meta() {
+            meta.last_error = Some(msg.clone());
+        }
+        return Err(msg);
+    };
 
     let (identity, local_endpoint, mut peers) = {
         let inner = state.lock_inner()?;
@@ -1005,7 +1097,7 @@ pub async fn sync_pair_with_offer(
     let client = SyncClient::new(identity, label, local_endpoint);
     let record = client
         .pair_with_offer(
-            endpoint_url.trim(),
+            &winning_url,
             token.trim(),
             confirm_code,
             expected_pubkey,
@@ -1019,10 +1111,7 @@ pub async fn sync_pair_with_offer(
                 || raw.contains("Connection refused")
                 || raw.contains("connect")
             {
-                format!(
-                    "Could not reach the other device at {}. Make sure both devices are on the same Wi-Fi (or Tailscale) and the app is open on the other device.",
-                    endpoint_url.trim()
-                )
+                unreachable_endpoint_message(&candidates)
             } else {
                 raw
             };
@@ -1184,4 +1273,42 @@ pub async fn check_for_updates(app: AppHandle) -> Result<UpdateInfo, String> {
 #[tauri::command]
 pub async fn install_update(app: AppHandle) -> Result<UpdateInstallResult, String> {
     updater::install_update(&app).await
+}
+
+#[cfg(test)]
+mod pairing_race_tests {
+    use std::time::Duration;
+
+    use yardshift_core::FleetData;
+    use yardshift_sync::server::{start_server, SyncServerConfig, SyncState};
+    use yardshift_sync::{DeviceIdentity, PeerStore};
+
+    use super::pick_reachable_endpoint;
+
+    #[tokio::test]
+    async fn picks_live_server_when_first_candidate_is_unreachable() {
+        // Grab an ephemeral port and immediately close it so it refuses connections.
+        let closed_port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind closed port");
+            listener.local_addr().expect("local addr").port()
+        };
+        let dead_url = format!("http://127.0.0.1:{closed_port}");
+
+        let state = SyncState::new(
+            DeviceIdentity::generate(),
+            "Test-Host",
+            PeerStore::in_memory(),
+            FleetData::empty(),
+        );
+        let handle = start_server(SyncServerConfig::loopback_ephemeral("Test-Host"), state)
+            .await
+            .expect("start sync server");
+        let live_url = handle.endpoint_url();
+
+        let candidates = vec![dead_url, live_url.clone()];
+        let winner = pick_reachable_endpoint(&candidates, Duration::from_secs(2)).await;
+        assert_eq!(winner.as_deref(), Some(live_url.as_str()));
+
+        handle.shutdown().await;
+    }
 }

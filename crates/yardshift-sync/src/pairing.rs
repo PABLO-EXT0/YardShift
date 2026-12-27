@@ -43,6 +43,8 @@ pub struct PairingOffer {
     pub device_id: String,
     pub device_name: String,
     pub endpoint_url: String,
+    #[serde(default)]
+    pub alt_endpoints: Vec<String>,
     pub tailscale_hint: Option<String>,
     pub pubkey_b64: String,
     pub one_time_token: String,
@@ -117,6 +119,7 @@ impl PairingSession {
             device_id: identity.device_id().to_string(),
             device_name: device_name.into(),
             endpoint_url: endpoint_url.into(),
+            alt_endpoints: Vec::new(),
             tailscale_hint,
             pubkey_b64: identity.public_key_b64(),
             one_time_token,
@@ -125,6 +128,11 @@ impl PairingSession {
         };
 
         Self { offer, used: false }
+    }
+
+    pub fn with_alt_endpoints(mut self, alts: Vec<String>) -> Self {
+        self.offer.alt_endpoints = alts;
+        self
     }
 
     pub fn offer(&self) -> &PairingOffer {

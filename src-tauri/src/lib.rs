@@ -20,6 +20,104 @@ fn detect_lan_ip() -> Option<std::net::IpAddr> {
     }
 }
 
+fn is_tailscale_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    let o = ip.octets();
+    o[0] == 100 && (64..=127).contains(&o[1])
+}
+
+fn is_virtual_or_vpn_iface(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower == "lo" {
+        return true;
+    }
+    if lower.starts_with("docker")
+        || lower.starts_with("virbr")
+        || lower.starts_with("br-")
+        || lower.starts_with("veth")
+        || lower.starts_with("podman")
+        || lower.starts_with("underpass")
+        || lower.starts_with("kube")
+        || lower.starts_with("cni")
+        || lower.starts_with("mullvad")
+    {
+        return true;
+    }
+    if lower.starts_with("wg") && lower.contains("mullvad") {
+        return true;
+    }
+    if lower.starts_with("tun") && !lower.starts_with("tailscale") {
+        return true;
+    }
+    false
+}
+
+/// Classify network interfaces into prioritized reachable sync endpoint URLs.
+/// Physical private LAN IPv4 addresses come first, followed by Tailscale IPv4s,
+/// deduplicated and capped at 3 URLs. Virtual/VPN-exit interfaces are excluded.
+pub fn classify_interfaces(
+    ifaces: &[(String, std::net::Ipv4Addr)],
+    port: u16,
+) -> (Vec<String>, Option<String>) {
+    let mut lan_ips: Vec<std::net::Ipv4Addr> = Vec::new();
+    let mut tailscale_ips: Vec<std::net::Ipv4Addr> = Vec::new();
+
+    for (name, ip) in ifaces {
+        if ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() {
+            continue;
+        }
+        if is_virtual_or_vpn_iface(name) {
+            continue;
+        }
+        let lower = name.to_ascii_lowercase();
+        if (lower.starts_with("tailscale") || lower.starts_with("utun")) && is_tailscale_ipv4(*ip) {
+            if !tailscale_ips.contains(ip) {
+                tailscale_ips.push(*ip);
+            }
+        } else if ip.is_private() && !lan_ips.contains(ip) {
+            lan_ips.push(*ip);
+        }
+    }
+
+    let tailscale_ip = tailscale_ips.first().map(|ip| ip.to_string());
+
+    let mut urls: Vec<String> = Vec::new();
+    for ip in lan_ips.into_iter().chain(tailscale_ips) {
+        let url = format!("http://{ip}:{port}");
+        if !urls.contains(&url) {
+            urls.push(url);
+            if urls.len() >= 3 {
+                break;
+            }
+        }
+    }
+
+    (urls, tailscale_ip)
+}
+
+/// Dynamically detect reachable sync endpoints for the given port.
+/// Returns `(primary_url, tailscale_ip_opt, alt_urls)`.
+pub fn detect_reachable_endpoints(port: u16) -> (String, Option<String>, Vec<String>) {
+    let ifaces: Vec<(String, std::net::Ipv4Addr)> = if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|iface| match iface.addr {
+            if_addrs::IfAddr::V4(v4) => Some((iface.name, v4.ip)),
+            if_addrs::IfAddr::V6(_) => None,
+        })
+        .collect();
+
+    let (urls, tailscale_ip) = classify_interfaces(&ifaces, port);
+    if let Some((primary, rest)) = urls.split_first() {
+        return (primary.clone(), tailscale_ip, rest.to_vec());
+    }
+
+    let fallback = match detect_lan_ip() {
+        Some(ip) => format!("http://{ip}:{port}"),
+        None => format!("http://127.0.0.1:{port}"),
+    };
+    (fallback, None, Vec::new())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut builder = tauri::Builder::default();
@@ -66,8 +164,15 @@ pub fn run() {
                 let server_res = match start_server(primary_cfg, sync_state.clone()).await {
                     Ok(handle) => Ok(handle),
                     Err(_) => {
-                        let fallback_cfg = SyncServerConfig::loopback_ephemeral(device_name);
-                        start_server(fallback_cfg, sync_state).await
+                        let any_cfg = SyncServerConfig::any_ephemeral(device_name.clone());
+                        match start_server(any_cfg, sync_state.clone()).await {
+                            Ok(handle) => Ok(handle),
+                            Err(_) => {
+                                let fallback_cfg =
+                                    SyncServerConfig::loopback_ephemeral(device_name);
+                                start_server(fallback_cfg, sync_state).await
+                            }
+                        }
                     }
                 };
 
@@ -75,14 +180,13 @@ pub fn run() {
                 match server_res {
                     Ok(handle) => {
                         let port = handle.local_addr.port();
-                        let endpoint_url = match detect_lan_ip() {
-                            Some(ip) => format!("http://{ip}:{port}"),
-                            None => format!("http://127.0.0.1:{port}"),
-                        };
+                        let (endpoint_url, tailscale_ip, _alt_urls) =
+                            detect_reachable_endpoints(port);
                         if let Ok(mut meta) = managed.lock_sync_meta() {
                             meta.running = true;
                             meta.local_port = Some(port);
                             meta.endpoint_url = endpoint_url;
+                            meta.tailscale_ip = tailscale_ip;
                             meta.last_error = None;
                         }
                         *managed.sync_server.lock().await = Some(handle);
@@ -133,4 +237,34 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod network_tests {
+    use std::net::Ipv4Addr;
+
+    use super::classify_interfaces;
+
+    #[test]
+    fn skips_virtual_and_mullvad_and_orders_lan_then_tailscale() {
+        let ifaces = vec![
+            ("lo".to_string(), Ipv4Addr::new(127, 0, 0, 1)),
+            ("virbr0".to_string(), Ipv4Addr::new(192, 168, 122, 1)),
+            ("docker0".to_string(), Ipv4Addr::new(172, 17, 0, 1)),
+            ("underpass0".to_string(), Ipv4Addr::new(10, 88, 0, 1)),
+            ("wg0-mullvad".to_string(), Ipv4Addr::new(10, 64, 0, 2)),
+            ("tailscale0".to_string(), Ipv4Addr::new(100, 125, 208, 15)),
+            ("enp8s0".to_string(), Ipv4Addr::new(192, 168, 100, 3)),
+        ];
+
+        let (urls, ts_ip) = classify_interfaces(&ifaces, 47931);
+        assert_eq!(
+            urls,
+            vec![
+                "http://192.168.100.3:47931".to_string(),
+                "http://100.125.208.15:47931".to_string(),
+            ]
+        );
+        assert_eq!(ts_ip, Some("100.125.208.15".to_string()));
+    }
 }

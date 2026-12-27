@@ -184,6 +184,7 @@ export interface PairingOffer {
   device_id: string;
   device_name: string;
   endpoint_url: string;
+  alt_endpoints?: string[];
   tailscale_hint: string | null;
   pubkey_b64: string;
   one_time_token: string;

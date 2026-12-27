@@ -28,7 +28,7 @@ use crate::crypto::{
 use crate::merge::{merge_fleet_data, MergeSummary};
 use crate::pairing::{PairingError, PairingOffer, PairingSession, PeerRecord, PeerStore};
 
-pub const DEFAULT_SYNC_PORT: u16 = 47821;
+pub const DEFAULT_SYNC_PORT: u16 = 47931;
 const CHALLENGE_TTL_SECS: i64 = 60;
 const AUTH_CLOCK_SKEW_SECS: i64 = 120;
 const MAX_BODY_BYTES: usize = 8 * 1024 * 1024; // 8 MiB
@@ -149,6 +149,13 @@ impl SyncServerConfig {
     pub fn new(port: u16, device_name: impl Into<String>) -> Self {
         Self {
             bind_addr: SocketAddr::from(([0, 0, 0, 0], port)),
+            device_name: device_name.into(),
+        }
+    }
+
+    pub fn any_ephemeral(device_name: impl Into<String>) -> Self {
+        Self {
+            bind_addr: SocketAddr::from(([0, 0, 0, 0], 0)),
             device_name: device_name.into(),
         }
     }

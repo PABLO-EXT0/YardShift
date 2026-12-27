@@ -18,6 +18,7 @@ yardshift-core = { path = "../crates/yardshift-core" }
 yardshift-sync = { path = "../crates/yardshift-sync" }
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
+if-addrs = "0.13"
 minisign-verify = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots"] }
 semver = "1"

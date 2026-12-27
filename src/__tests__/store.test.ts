@@ -256,22 +256,76 @@ describe('compact QR pairing payload', () => {
     expires_at_unix: 1800000000,
   };
 
-  it('round-trips compact ys1 payload under 180 chars', () => {
+  it('round-trips compact ys2 multi-endpoint payload under 180 chars', () => {
+    const multiOffer = {
+      ...sampleOffer,
+      endpoint_url: 'http://192.168.100.3:47931',
+      alt_endpoints: [
+        'http://100.125.208.15:47931',
+        'http://192.168.100.3:47931',
+        'http://10.0.0.5:47931',
+        'http://10.0.0.9:47931',
+      ],
+    };
+    const compact = encodeCompactPairingOffer(multiOffer);
+    expect(compact.startsWith('ys2|47931|192.168.100.3,100.125.208.15,10.0.0.5|')).toBe(true);
+    expect(compact.length).toBeLessThan(180);
+    expect(parsePairingPayload(compact)).toEqual({
+      endpoint_url: 'http://192.168.100.3:47931',
+      alt_endpoints: ['http://100.125.208.15:47931', 'http://10.0.0.5:47931'],
+      one_time_token: multiOffer.one_time_token,
+      pubkey_b64: multiOffer.pubkey_b64,
+      confirm_code_6digit: multiOffer.confirm_code_6digit,
+    });
+  });
+
+  it('encodes single-endpoint http offer as compact ys2 and falls back to ys1 on mismatch', () => {
     const compact = encodeCompactPairingOffer(sampleOffer);
-    expect(compact.startsWith('ys1|')).toBe(true);
+    expect(compact.startsWith('ys2|48120|192.168.1.42|')).toBe(true);
     expect(compact.length).toBeLessThan(180);
     expect(parsePairingPayload(compact)).toEqual({
       endpoint_url: sampleOffer.endpoint_url,
+      alt_endpoints: [],
+      one_time_token: sampleOffer.one_time_token,
+      pubkey_b64: sampleOffer.pubkey_b64,
+      confirm_code_6digit: sampleOffer.confirm_code_6digit,
+    });
+
+    const mismatched = encodeCompactPairingOffer({
+      ...sampleOffer,
+      alt_endpoints: ['http://100.125.208.15:9999'],
+    });
+    expect(mismatched.startsWith('ys1|')).toBe(true);
+  });
+
+  it('parses v0.1.3 compact ys1 payload with empty alt_endpoints', () => {
+    const ys1 = `ys1|${sampleOffer.endpoint_url}|${sampleOffer.one_time_token}|${sampleOffer.pubkey_b64}|${sampleOffer.confirm_code_6digit}`;
+    expect(parsePairingPayload(ys1)).toEqual({
+      endpoint_url: sampleOffer.endpoint_url,
+      alt_endpoints: [],
       one_time_token: sampleOffer.one_time_token,
       pubkey_b64: sampleOffer.pubkey_b64,
       confirm_code_6digit: sampleOffer.confirm_code_6digit,
     });
   });
 
-  it('round-trips legacy JSON payload', () => {
+  it('round-trips legacy JSON payload with and without alt_endpoints', () => {
     const json = JSON.stringify(sampleOffer);
     expect(parsePairingPayload(json)).toEqual({
       endpoint_url: sampleOffer.endpoint_url,
+      alt_endpoints: [],
+      one_time_token: sampleOffer.one_time_token,
+      pubkey_b64: sampleOffer.pubkey_b64,
+      confirm_code_6digit: sampleOffer.confirm_code_6digit,
+    });
+
+    const jsonWithAlts = JSON.stringify({
+      ...sampleOffer,
+      alt_endpoints: ['http://100.125.208.15:48120', '', 42],
+    });
+    expect(parsePairingPayload(jsonWithAlts)).toEqual({
+      endpoint_url: sampleOffer.endpoint_url,
+      alt_endpoints: ['http://100.125.208.15:48120'],
       one_time_token: sampleOffer.one_time_token,
       pubkey_b64: sampleOffer.pubkey_b64,
       confirm_code_6digit: sampleOffer.confirm_code_6digit,
@@ -283,6 +337,10 @@ describe('compact QR pairing payload', () => {
     expect(() => parsePairingPayload('   ')).toThrow();
     expect(() => parsePairingPayload('ys1|http://127.0.0.1:48120|only-two')).toThrow();
     expect(() => parsePairingPayload('ys1||tok|pk|123456')).toThrow();
+    expect(() => parsePairingPayload('ys2|47931|192.168.1.1|only-four')).toThrow();
+    expect(() => parsePairingPayload('ys2|abc|192.168.1.1|tok|pk|123456')).toThrow();
+    expect(() => parsePairingPayload('ys2|47931||tok|pk|123456')).toThrow();
+    expect(() => parsePairingPayload('ys2|47931|192.168.1.1||pk|123456')).toThrow();
     expect(() => parsePairingPayload('not-json-at-all')).toThrow();
     expect(() => parsePairingPayload(JSON.stringify({ endpoint_url: 'http://127.0.0.1:48120' }))).toThrow();
   });

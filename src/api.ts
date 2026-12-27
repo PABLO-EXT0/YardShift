@@ -955,12 +955,35 @@ export async function syncCreatePairingOffer(): Promise<PairingOffer> {
 
 export interface ParsedPairingPayload {
   endpoint_url: string;
+  alt_endpoints: string[];
   one_time_token: string;
   pubkey_b64: string;
   confirm_code_6digit: string;
 }
 
+const COMPACT_ENDPOINT_RE = /^http:\/\/([^/:]+):(\d+)\/?$/;
+
 export function encodeCompactPairingOffer(offer: PairingOffer): string {
+  const candidates: string[] = [];
+  for (const raw of [offer.endpoint_url, ...(offer.alt_endpoints ?? [])]) {
+    const trimmed = raw.trim();
+    if (trimmed && !candidates.includes(trimmed)) {
+      candidates.push(trimmed);
+      if (candidates.length >= 3) break;
+    }
+  }
+
+  if (candidates.length > 0) {
+    const parsed = candidates.map((url) => COMPACT_ENDPOINT_RE.exec(url));
+    if (parsed.every((m): m is RegExpExecArray => m !== null)) {
+      const port = parsed[0][2];
+      if (parsed.every((m) => m[2] === port)) {
+        const hosts = parsed.map((m) => m[1]);
+        return `ys2|${port}|${hosts.join(',')}|${offer.one_time_token}|${offer.pubkey_b64}|${offer.confirm_code_6digit}`;
+      }
+    }
+  }
+
   return `ys1|${offer.endpoint_url}|${offer.one_time_token}|${offer.pubkey_b64}|${offer.confirm_code_6digit}`;
 }
 
@@ -968,6 +991,29 @@ export function parsePairingPayload(raw: string): ParsedPairingPayload {
   const trimmed = raw.trim();
   if (!trimmed) {
     throw new Error('Pairing code is empty. Please scan a valid YardShift QR code.');
+  }
+
+  if (trimmed.startsWith('ys2|')) {
+    const parts = trimmed.split('|');
+    if (parts.length !== 6) {
+      throw new Error('Invalid pairing code format. Please generate a new QR code and try again.');
+    }
+    const [, portRaw, hostsRaw, one_time_token, pubkey_b64, confirm_code_6digit] = parts;
+    const port = portRaw.trim();
+    const hosts = hostsRaw
+      .split(',')
+      .map((h) => h.trim())
+      .filter((h) => h.length > 0);
+    if (!/^\d+$/.test(port) || hosts.length === 0 || !one_time_token.trim()) {
+      throw new Error('Invalid pairing code: missing connection address or token.');
+    }
+    return {
+      endpoint_url: `http://${hosts[0]}:${port}`,
+      alt_endpoints: hosts.slice(1).map((h) => `http://${h}:${port}`),
+      one_time_token: one_time_token.trim(),
+      pubkey_b64: pubkey_b64.trim(),
+      confirm_code_6digit: confirm_code_6digit.trim(),
+    };
   }
 
   if (trimmed.startsWith('ys1|')) {
@@ -981,6 +1027,7 @@ export function parsePairingPayload(raw: string): ParsedPairingPayload {
     }
     return {
       endpoint_url: endpoint_url.trim(),
+      alt_endpoints: [],
       one_time_token: one_time_token.trim(),
       pubkey_b64: pubkey_b64.trim(),
       confirm_code_6digit: confirm_code_6digit.trim(),
@@ -1001,8 +1048,15 @@ export function parsePairingPayload(raw: string): ParsedPairingPayload {
     throw new Error('Invalid pairing code: missing connection address or token.');
   }
 
+  const alt_endpoints = Array.isArray(parsed.alt_endpoints)
+    ? parsed.alt_endpoints
+        .filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+        .map((u) => u.trim())
+    : [];
+
   return {
     endpoint_url: parsed.endpoint_url.trim(),
+    alt_endpoints,
     one_time_token: parsed.one_time_token.trim(),
     pubkey_b64: (parsed.pubkey_b64 ?? '').trim(),
     confirm_code_6digit: (parsed.confirm_code_6digit ?? '').trim(),
@@ -1014,6 +1068,7 @@ export async function syncPair(input: SyncPairInput): Promise<SyncStatus> {
     const offer = parsePairingPayload(input.qr_json);
     await invoke('sync_pair_with_offer', {
       endpointUrl: offer.endpoint_url,
+      altEndpoints: offer.alt_endpoints,
       token: offer.one_time_token,
       deviceName: input.device_name ?? '',
       expectedPubkeyB64: offer.pubkey_b64 || null,
