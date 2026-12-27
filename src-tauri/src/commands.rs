@@ -7,10 +7,11 @@ use serde::Serialize;
 use tauri::{AppHandle, State};
 use yardshift_core::{
     can_reuse_pair, check_truck_eligibility, format_copy_trucks, format_spare_list, free_spares,
-    import_legacy_v05_json, list_backups as core_list_backups, parse_issue_report, parse_sheet,
-    plan_assignments, restore_backup as core_restore_backup, spare_choices as core_spare_choices,
-    validate_issues, AssignmentRow, DaySchedule, DispatchSettings, FleetData, IssueSeverity,
-    PasteMode, RowIssue, Truck, TruckStatus,
+    import_legacy_v05_json, list_backups as core_list_backups, parse_issue_report_with_options,
+    parse_sheet, plan_assignments, restore_backup as core_restore_backup,
+    spare_choices as core_spare_choices, validate_issues, AssignmentRow, DaySchedule,
+    DispatchSettings, FleetData, IssueSeverity, PasteMode, PendingReactivation, RowIssue, Truck,
+    TruckStatus,
 };
 use yardshift_sync::server::HealthResponse;
 use yardshift_sync::{MergeSummary, PairingOffer, PeerRecord, SyncClient};
@@ -664,16 +665,51 @@ pub async fn parse_and_apply_sheet(
     Ok(view)
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct PreviewImportIssuesResult {
+    pub reactivations: Vec<PendingReactivation>,
+    pub changes_count: usize,
+}
+
+#[tauri::command]
+pub fn preview_import_issues(
+    state: State<'_, AppState>,
+    text: String,
+) -> Result<PreviewImportIssuesResult, String> {
+    let inner = state.lock_inner()?;
+    let (_, changes, reactivations) = parse_issue_report_with_options(
+        &text,
+        &inner.data.fleet,
+        &inner.data.settings,
+        &std::collections::HashSet::new(),
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(PreviewImportIssuesResult {
+        reactivations,
+        changes_count: changes.len(),
+    })
+}
+
 #[tauri::command]
 pub async fn import_issues(
     state: State<'_, AppState>,
     text: String,
+    keep_blocked_ids: Option<Vec<String>>,
 ) -> Result<ImportIssuesResult, String> {
+    let keep_blocked: std::collections::HashSet<String> = keep_blocked_ids
+        .unwrap_or_default()
+        .iter()
+        .map(|id| id.trim().to_uppercase())
+        .collect();
     let (latest, changes, can_undo) = {
         let mut inner = state.lock_inner()?;
-        let (updated_fleet, changes) =
-            parse_issue_report(&text, &inner.data.fleet, &inner.data.settings)
-                .map_err(|e| e.to_string())?;
+        let (updated_fleet, changes, _) = parse_issue_report_with_options(
+            &text,
+            &inner.data.fleet,
+            &inner.data.settings,
+            &keep_blocked,
+        )
+        .map_err(|e| e.to_string())?;
 
         AppState::push_undo(&mut inner);
         let device_id = inner.identity.device_id().to_string();

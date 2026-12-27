@@ -290,6 +290,36 @@ pub fn parse_issue_report(
     fleet: &BTreeMap<String, Truck>,
     settings: &DispatchSettings,
 ) -> Result<(BTreeMap<String, Truck>, Vec<String>), CoreError> {
+    let (updated, changes, _) =
+        parse_issue_report_with_options(text, fleet, settings, &HashSet::new())?;
+    Ok((updated, changes))
+}
+
+/// Result of [`parse_issue_report_with_options`]: updated fleet, change notices, reactivations.
+pub type IssueReportOutcome = (
+    BTreeMap<String, Truck>,
+    Vec<String>,
+    Vec<PendingReactivation>,
+);
+
+/// A truck that was Down/OnHold but is absent from the pasted report (candidate for reactivation).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PendingReactivation {
+    pub id: String,
+    pub previous_status: TruckStatus,
+    pub previous_note: String,
+    pub make: String,
+    pub is_sleeper: bool,
+}
+
+/// Like [`parse_issue_report`], but reports pending reactivations and lets callers keep
+/// selected trucks at their previous Down/OnHold state via `keep_blocked`.
+pub fn parse_issue_report_with_options(
+    text: &str,
+    fleet: &BTreeMap<String, Truck>,
+    settings: &DispatchSettings,
+    keep_blocked: &HashSet<String>,
+) -> Result<IssueReportOutcome, CoreError> {
     let mut found: HashMap<String, HashSet<ReportSection>> = HashMap::new();
     let mut notes: HashMap<(String, ReportSection), String> = HashMap::new();
     let mut seen: HashSet<ReportSection> = HashSet::new();
@@ -371,6 +401,7 @@ pub fn parse_issue_report(
 
     let mut updated = fleet.clone();
     let mut changes = Vec::new();
+    let mut reactivations = Vec::new();
 
     for (id, truck) in updated.iter_mut() {
         let flags = found.get(id);
@@ -394,16 +425,27 @@ pub fn parse_issue_report(
         } else if (prev_status == TruckStatus::Down && seen.contains(&ReportSection::Down))
             || (prev_status == TruckStatus::OnHold && seen.contains(&ReportSection::OnHold))
         {
-            truck.status = TruckStatus::Active;
-            truck.note = if has_flagged {
-                notes
-                    .get(&(id.clone(), ReportSection::Flagged))
-                    .cloned()
-                    .unwrap_or_default()
+            reactivations.push(PendingReactivation {
+                id: id.clone(),
+                previous_status: prev_status,
+                previous_note: truck.note.clone(),
+                make: truck.make.clone(),
+                is_sleeper: truck.is_sleeper,
+            });
+            if keep_blocked.contains(id) {
+                changes.push(format!("{id}   Kept {} (per confirmation)", truck.status));
             } else {
-                String::new()
-            };
-            changes.push(format!("{id}   Back to Active"));
+                truck.status = TruckStatus::Active;
+                truck.note = if has_flagged {
+                    notes
+                        .get(&(id.clone(), ReportSection::Flagged))
+                        .cloned()
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                changes.push(format!("{id}   Back to Active"));
+            }
         } else if has_flagged {
             if let Some(flag_note) = notes
                 .get(&(id.clone(), ReportSection::Flagged))
@@ -437,7 +479,7 @@ pub fn parse_issue_report(
     }
 
     changes.extend(unknown_notices);
-    Ok((updated, changes))
+    Ok((updated, changes, reactivations))
 }
 
 fn is_blank_or_placeholder_cell(s: &str) -> bool {

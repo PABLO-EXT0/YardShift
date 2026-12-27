@@ -140,6 +140,21 @@ export interface ParseAndApplySheetInput {
 
 export interface ImportIssuesInput {
   text: string;
+  date?: string;
+  keep_blocked_ids?: string[];
+}
+
+export interface PendingReactivation {
+  id: string;
+  previous_status: TruckStatus;
+  previous_note: string;
+  make: string;
+  is_sleeper: boolean;
+}
+
+export interface PreviewImportIssuesResult {
+  reactivations: PendingReactivation[];
+  changes_count: number;
 }
 
 export interface BulkSetTruckStatusInput {
@@ -147,18 +162,22 @@ export interface BulkSetTruckStatusInput {
   status: TruckStatus;
   flagged?: boolean | null;
   note?: string | null;
+  date?: string;
 }
 
 export interface UpsertTruckInput {
   truck: Truck;
+  date?: string;
 }
 
 export interface DeleteTruckInput {
   truck_id: string;
+  date?: string;
 }
 
 export interface UpdateSettingsInput {
   settings: DispatchSettings;
+  date?: string;
 }
 
 export interface CopyTrucksInput {
@@ -171,10 +190,12 @@ export interface CopySparesInput {
 
 export interface RestoreBackupInput {
   name: string;
+  date?: string;
 }
 
 export interface ImportLegacyV05Input {
   json: string;
+  date?: string;
 }
 
 export interface SpareChoicesInput {

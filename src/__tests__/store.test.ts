@@ -11,7 +11,9 @@ import {
 } from '../api';
 import {
   addDaysIso,
+  doImportIssues,
   doReorderRow,
+  doUpsertTruck,
   doUndo,
   selectRow,
   state,
@@ -343,5 +345,31 @@ describe('compact QR pairing payload', () => {
     expect(() => parsePairingPayload('ys2|47931|192.168.1.1||pk|123456')).toThrow();
     expect(() => parsePairingPayload('not-json-at-all')).toThrow();
     expect(() => parsePairingPayload(JSON.stringify({ endpoint_url: 'http://127.0.0.1:48120' }))).toThrow();
+  });
+});
+
+describe('viewing a non-today date', () => {
+  it('never lists a truck assigned on the viewed date as spare', async () => {
+    const today = todayIso();
+    loadPreviewData(today);
+    const other = addDaysIso(today, 3);
+    state.date = other;
+    state.snapshot = await getBoard(other);
+    const added = await addAssignmentRow({ date: other, row: { name: 'Tess Lane', truck: 'TRK-108', time: '05:00', cycle: 'Day', route: 'R', priority_tour: false, locked: false, exception_stamp: '' } } as never);
+    state.snapshot = await getBoard(other);
+    expect(added).toBeTruthy();
+    const assigned = () =>
+      new Set(state.snapshot!.rows.map((r) => r.truck.trim().toUpperCase()).filter(Boolean));
+    expect(assigned().has('TRK-108')).toBe(true);
+
+    const truck = { ...state.snapshot!.data.fleet['TRK-108'], note: 'edited' };
+    expect(await doUpsertTruck(truck)).toBe(true);
+    for (const id of state.snapshot!.spares) expect(assigned().has(id.toUpperCase())).toBe(false);
+    expect(state.snapshot!.spares).not.toContain('TRK-108');
+
+    await doImportIssues('TRK-109 check engine');
+    for (const id of state.snapshot!.spares) expect(assigned().has(id.toUpperCase())).toBe(false);
+    expect(state.snapshot!.spares).not.toContain('TRK-108');
+    expect(state.snapshot!.date).toBe(other);
   });
 });

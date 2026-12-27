@@ -17,6 +17,8 @@ import type {
   FleetData,
   ImportIssuesInput,
   ImportLegacyV05Input,
+  PendingReactivation,
+  PreviewImportIssuesResult,
   MergeSummary,
   MutationResult,
   PairingOffer,
@@ -733,12 +735,38 @@ export async function parseAndApplySheet(input: ParseAndApplySheetInput): Promis
   return buildResult(input.date, `Imported ${lines.length} row${lines.length === 1 ? '' : 's'}`);
 }
 
+function computePreviewReactivations(text: string): PendingReactivation[] {
+  const mentioned = new Set(
+    text.split(/\r?\n/).map((l) => l.trim().split(/\s+/)[0]?.toUpperCase()).filter(Boolean)
+  );
+  return Object.values(previewStore.data.fleet)
+    .filter((t) => t.status !== 'Active' && t.flagged && !mentioned.has(t.id))
+    .map((t) => ({
+      id: t.id,
+      previous_status: t.status,
+      previous_note: t.note,
+      make: t.make,
+      is_sleeper: t.is_sleeper,
+    }));
+}
+
+export async function previewImportIssues(text: string): Promise<PreviewImportIssuesResult> {
+  if (isTauriRuntime()) {
+    return invoke<PreviewImportIssuesResult>('preview_import_issues', { text });
+  }
+  const reactivations = computePreviewReactivations(text);
+  const changes_count = text.split(/\r?\n/).filter((l) => l.trim()).length;
+  return { reactivations, changes_count };
+}
+
 export async function importIssues(input: ImportIssuesInput): Promise<MutationResult> {
+  const date = input.date || todayIso();
   if (isTauriRuntime()) {
     const res = await invoke<TauriImportIssuesResult>('import_issues', {
       text: input.text,
+      keepBlockedIds: input.keep_blocked_ids ?? [],
     });
-    const day = await invoke<TauriDayViewResponse>('get_day_view', { date: todayIso() });
+    const day = await invoke<TauriDayViewResponse>('get_day_view', { date: date });
     return {
       data: res.data,
       issues: day.issues,
@@ -750,6 +778,15 @@ export async function importIssues(input: ImportIssuesInput): Promise<MutationRe
     };
   }
   pushUndo();
+  const keep = new Set((input.keep_blocked_ids ?? []).map((x) => x.trim().toUpperCase()));
+  for (const r of computePreviewReactivations(input.text)) {
+    if (keep.has(r.id)) continue;
+    const t = previewStore.data.fleet[r.id];
+    if (t) {
+      t.status = 'Active';
+      t.flagged = false;
+    }
+  }
   const lines = input.text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const changes: string[] = [];
   for (const line of lines) {
@@ -761,15 +798,16 @@ export async function importIssues(input: ImportIssuesInput): Promise<MutationRe
   }
   previewStore.data.issues_updated_at = new Date().toISOString();
   bumpRevision();
-  return buildResult(todayIso(), `Processed ${changes.length} issue update${changes.length === 1 ? '' : 's'}`, changes);
+  return buildResult(date, `Processed ${changes.length} issue update${changes.length === 1 ? '' : 's'}`, changes);
 }
 
 export async function upsertTruck(input: UpsertTruckInput): Promise<MutationResult> {
+  const date = input.date || todayIso();
   if (isTauriRuntime()) {
     const data = await invoke<FleetData>('upsert_truck', {
       truck: input.truck,
     });
-    return fleetDataToMutationResult(data, todayIso(), `Saved ${input.truck.id.trim().toUpperCase()}`);
+    return fleetDataToMutationResult(data, date, `Saved ${input.truck.id.trim().toUpperCase()}`);
   }
   pushUndo();
   const id = input.truck.id.trim().toUpperCase();
@@ -779,24 +817,26 @@ export async function upsertTruck(input: UpsertTruckInput): Promise<MutationResu
     updated_rev: previewStore.data.revision + 1,
   };
   bumpRevision();
-  return buildResult(todayIso(), `Saved ${id}`);
+  return buildResult(date, `Saved ${id}`);
 }
 
 export async function deleteTruck(input: DeleteTruckInput): Promise<MutationResult> {
+  const date = input.date || todayIso();
   if (isTauriRuntime()) {
     const data = await invoke<FleetData>('delete_truck', {
       id: input.truck_id,
     });
-    return fleetDataToMutationResult(data, todayIso(), `Removed ${input.truck_id.trim().toUpperCase()}`);
+    return fleetDataToMutationResult(data, date, `Removed ${input.truck_id.trim().toUpperCase()}`);
   }
   pushUndo();
   const id = input.truck_id.trim().toUpperCase();
   delete previewStore.data.fleet[id];
   bumpRevision();
-  return buildResult(todayIso(), `Removed ${id}`);
+  return buildResult(date, `Removed ${id}`);
 }
 
 export async function bulkSetTruckStatus(input: BulkSetTruckStatusInput): Promise<MutationResult> {
+  const date = input.date || todayIso();
   if (isTauriRuntime()) {
     const data = await invoke<FleetData>('bulk_set_truck_status', {
       ids: input.truck_ids,
@@ -805,7 +845,7 @@ export async function bulkSetTruckStatus(input: BulkSetTruckStatusInput): Promis
     });
     return fleetDataToMutationResult(
       data,
-      todayIso(),
+      date,
       `Updated ${input.truck_ids.length} truck${input.truck_ids.length === 1 ? '' : 's'}`
     );
   }
@@ -820,20 +860,21 @@ export async function bulkSetTruckStatus(input: BulkSetTruckStatusInput): Promis
     truck.updated_rev = previewStore.data.revision + 1;
   }
   bumpRevision();
-  return buildResult(todayIso(), `Updated ${input.truck_ids.length} truck${input.truck_ids.length === 1 ? '' : 's'}`);
+  return buildResult(date, `Updated ${input.truck_ids.length} truck${input.truck_ids.length === 1 ? '' : 's'}`);
 }
 
 export async function updateSettings(input: UpdateSettingsInput): Promise<MutationResult> {
+  const date = input.date || todayIso();
   if (isTauriRuntime()) {
     const data = await invoke<FleetData>('save_settings', {
       settings: input.settings,
     });
-    return fleetDataToMutationResult(data, todayIso(), 'Settings saved');
+    return fleetDataToMutationResult(data, date, 'Settings saved');
   }
   pushUndo();
   previewStore.data.settings = cloneData(input.settings);
   bumpRevision();
-  return buildResult(todayIso(), 'Settings saved');
+  return buildResult(date, 'Settings saved');
 }
 
 export async function testNtfyNotification(input: {
@@ -896,11 +937,12 @@ export async function listBackups(): Promise<string[]> {
 }
 
 export async function restoreBackup(input: RestoreBackupInput): Promise<MutationResult> {
+  const date = input.date || todayIso();
   if (isTauriRuntime()) {
     const data = await invoke<FleetData>('restore_backup', {
       name: input.name,
     });
-    return fleetDataToMutationResult(data, todayIso(), `Restored ${input.name}`);
+    return fleetDataToMutationResult(data, date, `Restored ${input.name}`);
   }
   const found = previewStore.backups.find((b) => b.name === input.name);
   if (!found) {
@@ -908,15 +950,16 @@ export async function restoreBackup(input: RestoreBackupInput): Promise<Mutation
   }
   pushUndo();
   previewStore.data = cloneData(found.snapshot);
-  return buildResult(todayIso(), `Restored ${input.name}`);
+  return buildResult(date, `Restored ${input.name}`);
 }
 
 export async function importLegacyV05(input: ImportLegacyV05Input): Promise<MutationResult> {
+  const date = input.date || todayIso();
   if (isTauriRuntime()) {
     const data = await invoke<FleetData>('import_legacy_v05', {
       jsonOrPath: input.json || null,
     });
-    return fleetDataToMutationResult(data, todayIso(), 'Imported legacy v0.5 data');
+    return fleetDataToMutationResult(data, date, 'Imported legacy v0.5 data');
   }
   throw new Error('Legacy v0.5 import is available in the desktop app.');
 }

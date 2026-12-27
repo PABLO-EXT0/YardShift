@@ -671,12 +671,13 @@ function triggerRowFlash(indices: number[]): void {
 
 function applyMutation(res: MutationResult, date = state.date, flashRows?: number[]): void {
   const dayRows = res.data.days[date]?.rows ?? [];
+  const assignedSet = new Set(dayRows.map((r) => r.truck.trim().toUpperCase()).filter(Boolean));
   state.snapshot = {
     date,
     data: res.data,
     rows: dayRows,
     issues: res.issues,
-    spares: res.spares,
+    spares: res.spares.filter((id) => !assignedSet.has(id.trim().toUpperCase())),
     spare_sleepers: res.spare_sleepers,
     can_undo: res.can_undo,
     preview_mode: !isTauriRuntime(),
@@ -991,8 +992,8 @@ export async function doPasteSheet(mode: PasteMode, text: string): Promise<boole
   return true;
 }
 
-export async function doImportIssues(text: string): Promise<MutationResult | null> {
-  const res = await runAction(() => importIssues({ text }), 'Importing...');
+export async function doImportIssues(text: string, keepBlockedIds?: string[]): Promise<MutationResult | null> {
+  const res = await runAction(() => importIssues({ text, date: state.date, keep_blocked_ids: keepBlockedIds }), 'Importing...');
   if (!res) return null;
   state.lastIssuesSummary = res.changes ?? [];
   applyMutation(res, state.date);
@@ -1001,7 +1002,7 @@ export async function doImportIssues(text: string): Promise<MutationResult | nul
 }
 
 export async function doUpsertTruck(truck: Truck): Promise<boolean> {
-  const res = await runAction(() => upsertTruck({ truck }), 'Saving...');
+  const res = await runAction(() => upsertTruck({ truck, date: state.date }), 'Saving...');
   if (!res) return false;
   applyMutation(res, state.date);
   showToast(res.message || `Saved ${truck.id}`, 'accent');
@@ -1009,7 +1010,7 @@ export async function doUpsertTruck(truck: Truck): Promise<boolean> {
 }
 
 export async function doDeleteTruck(truckId: string): Promise<boolean> {
-  const res = await runAction(() => deleteTruck({ truck_id: truckId }), 'Saving...');
+  const res = await runAction(() => deleteTruck({ truck_id: truckId, date: state.date }), 'Saving...');
   if (!res) return false;
   state.selectedTruckIds.delete(truckId);
   applyMutation(res, state.date);
@@ -1023,7 +1024,7 @@ export async function doDeleteTruck(truckId: string): Promise<boolean> {
 }
 
 export async function doBulkStatus(input: BulkSetTruckStatusInput): Promise<boolean> {
-  const res = await runAction(() => bulkSetTruckStatus(input), 'Updating...');
+  const res = await runAction(() => bulkSetTruckStatus({ ...input, date: state.date }), 'Updating...');
   if (!res) return false;
   state.selectedTruckIds.clear();
   applyMutation(res, state.date);
@@ -1032,7 +1033,7 @@ export async function doBulkStatus(input: BulkSetTruckStatusInput): Promise<bool
 }
 
 export async function doUpdateSettings(settings: DispatchSettings): Promise<boolean> {
-  const res = await runAction(() => updateSettings({ settings }), 'Saving...');
+  const res = await runAction(() => updateSettings({ settings, date: state.date }), 'Saving...');
   if (!res) return false;
   applyMutation(res, state.date);
   showToast('Dispatch rules saved', 'accent');
@@ -1064,7 +1065,7 @@ export async function doLoadBackups(): Promise<void> {
 }
 
 export async function doRestoreBackup(name: string): Promise<boolean> {
-  const res = await runAction(() => restoreBackup({ name }), 'Restoring...');
+  const res = await runAction(() => restoreBackup({ name, date: state.date }), 'Restoring...');
   if (!res) return false;
   applyMutation(res, state.date);
   showToast(`Restored ${name}`, 'accent');
@@ -1073,7 +1074,7 @@ export async function doRestoreBackup(name: string): Promise<boolean> {
 }
 
 export async function doImportLegacyV05(json: string): Promise<boolean> {
-  const res = await runAction(() => importLegacyV05({ json }), 'Importing...');
+  const res = await runAction(() => importLegacyV05({ json, date: state.date }), 'Importing...');
   if (!res) return false;
   applyMutation(res, state.date);
   showToast(res.message || 'Legacy fleet imported', 'accent');

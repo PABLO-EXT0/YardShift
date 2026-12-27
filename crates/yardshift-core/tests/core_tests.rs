@@ -3,10 +3,10 @@ use std::collections::BTreeMap;
 use tempfile::tempdir;
 use yardshift_core::{
     format_copy_trucks, format_spare_list, free_spares, import_legacy_v05_json, list_backups,
-    load_fleet_data, parse_issue_report, parse_sheet, plan_assignments, restore_backup,
-    save_with_backup, spare_choices, trim_days, validate_issues, write_atomic, AssignmentRow,
-    DaySchedule, DispatchSettings, DriverRule, FleetData, IssueSeverity, PasteMode, Truck,
-    TruckStatus, MAX_BACKUPS, SCHEMA_VERSION,
+    load_fleet_data, parse_issue_report, parse_issue_report_with_options, parse_sheet,
+    plan_assignments, restore_backup, save_with_backup, spare_choices, trim_days, validate_issues,
+    write_atomic, AssignmentRow, DaySchedule, DispatchSettings, DriverRule, FleetData,
+    IssueSeverity, PasteMode, Truck, TruckStatus, MAX_BACKUPS, SCHEMA_VERSION,
 };
 
 fn make_truck(id: &str, make: &str, is_sleeper: bool) -> Truck {
@@ -506,4 +506,36 @@ fn storage_trim_atomic_write_and_rolling_backups() {
     let restored = restore_backup(&path, &oldest_backup).unwrap();
     assert!(restored.revision < 35);
     assert_eq!(load_fleet_data(&path).unwrap().revision, restored.revision);
+}
+
+#[test]
+fn issue_report_with_options_reports_and_keeps_blocked_trucks() {
+    let settings = DispatchSettings::default();
+    let mut fleet = BTreeMap::new();
+    for id in ["TRK-201", "TRK-202", "TRK-203"] {
+        fleet.insert(id.to_string(), make_truck(id, "MakeA", false));
+    }
+    fleet.get_mut("TRK-201").unwrap().status = TruckStatus::OnHold;
+    fleet.get_mut("TRK-201").unwrap().note = "Hold note".into();
+    fleet.get_mut("TRK-202").unwrap().status = TruckStatus::Down;
+    fleet.get_mut("TRK-202").unwrap().note = "Repair note".into();
+
+    let report = "Out of assignment\t\t\n1\tTRK-203\tInspection\nDown Trucks\t\t\n";
+    let keep: std::collections::HashSet<String> = ["TRK-202".to_string()].into();
+    let (updated, changes, pending) =
+        parse_issue_report_with_options(report, &fleet, &settings, &keep).unwrap();
+    assert_eq!(pending.len(), 2);
+    assert!(pending.iter().any(|p| p.id == "TRK-201"
+        && p.previous_status == TruckStatus::OnHold
+        && p.previous_note == "Hold note"));
+    assert!(pending
+        .iter()
+        .any(|p| p.id == "TRK-202" && p.previous_status == TruckStatus::Down));
+    assert_eq!(updated["TRK-201"].status, TruckStatus::Active);
+    assert_eq!(updated["TRK-201"].note, "");
+    assert_eq!(updated["TRK-202"].status, TruckStatus::Down);
+    assert_eq!(updated["TRK-202"].note, "Repair note");
+    assert!(changes
+        .iter()
+        .any(|c| c.contains("TRK-202") && c.contains("Kept")));
 }

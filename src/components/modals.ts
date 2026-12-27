@@ -2,7 +2,7 @@
 
 import jsQR from 'jsqr';
 import qrcode from 'qrcode-generator';
-import { encodeCompactPairingOffer } from '../api';
+import { encodeCompactPairingOffer, previewImportIssues } from '../api';
 import { icon } from '../icons';
 import {
   changeDate,
@@ -24,7 +24,7 @@ import {
   state,
   stepDate,
 } from '../state/store';
-import type { AssignmentRow, PasteMode, Truck, TruckStatus } from '../types';
+import type { AssignmentRow, PasteMode, PendingReactivation, Truck, TruckStatus } from '../types';
 
 let activeCleanup: (() => void) | null = null;
 
@@ -452,6 +452,59 @@ export function openPasteSheetModal(initialMode: PasteMode = 'table'): void {
 
 // ── 3. Import Issues Modal ───────────────────────────────────────────────────
 
+function showReactivationStep(
+  root: HTMLElement,
+  text: string,
+  items: PendingReactivation[],
+  _originalBody: string
+): void {
+  const modal = root.querySelector('.modal') as HTMLElement;
+  const rows = items
+    .map((r) => {
+      const status = r.previous_status === 'Down' ? 'Down' : 'On hold';
+      const cab = r.is_sleeper ? 'Sleeper' : 'Day cab';
+      return `
+        <label class="field" style="display:flex;align-items:flex-start;gap:10px;padding:8px 0;border-bottom:1px solid var(--border, rgba(128,128,128,.25));">
+          <input type="checkbox" data-reactivate="${escapeHtml(r.id)}" checked />
+          <span style="flex:1;min-width:0;">
+            <strong class="tabular">${escapeHtml(r.id)}</strong>
+            <span class="field-hint"> ${escapeHtml(r.make || 'Unit')} · ${cab}</span>
+            <span class="badge">${status}</span>
+            <span class="field-hint" style="display:block;">${r.previous_note ? escapeHtml(r.previous_note) : 'No note'}</span>
+          </span>
+          <span class="field-label">Return to Active</span>
+        </label>`;
+    })
+    .join('');
+  modal.innerHTML = `
+    <div class="modal-header">
+      <h2 class="modal-title" id="issues-modal-title">Confirm trucks returning to Active</h2>
+      <button type="button" class="btn btn-ghost btn-icon btn-sm" data-close-modal aria-label="Close modal">${icon('x', 16)}</button>
+    </div>
+    <div class="modal-body">
+      <p class="field-hint">These trucks are not in the report and would return to Active. Uncheck a truck to keep it On hold / Down.</p>
+      ${rows}
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-ghost" data-back>Back</button>
+      <button type="button" class="btn btn-primary" data-apply>Apply changes</button>
+    </div>`;
+  modal.querySelector('[data-close-modal]')?.addEventListener('click', () => closeOverlay());
+  modal.querySelector('[data-back]')?.addEventListener('click', () => {
+    closeOverlay();
+    openImportIssuesModal();
+    const ta = document.querySelector('#overlay-root textarea[name="text"]') as HTMLTextAreaElement | null;
+    if (ta) ta.value = text;
+  });
+  modal.querySelector('[data-apply]')?.addEventListener('click', async () => {
+    const keep = Array.from(modal.querySelectorAll<HTMLInputElement>('input[data-reactivate]'))
+      .filter((c) => !c.checked)
+      .map((c) => c.dataset.reactivate as string);
+    const res = await doImportIssues(text, keep);
+    if (res) closeOverlay();
+  });
+}
+
 export function openImportIssuesModal(): void {
   const html = `
     <div class="modal-backdrop" data-close-backdrop>
@@ -485,14 +538,27 @@ export function openImportIssuesModal(): void {
       btn.addEventListener('click', () => closeOverlay())
     );
     const textarea = root.querySelector('textarea[name="text"]') as HTMLTextAreaElement;
+    const originalBody = root.querySelector('.modal')?.innerHTML ?? '';
     root.querySelector('#import-issues-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       if (!textarea.value.trim()) {
         textarea.focus();
         return;
       }
-      const res = await doImportIssues(textarea.value);
-      if (res) closeOverlay();
+      const text = textarea.value;
+      let reactivations: PendingReactivation[];
+      try {
+        reactivations = (await previewImportIssues(text)).reactivations;
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), 'danger', { durationMs: 4500 });
+        return;
+      }
+      if (reactivations.length === 0) {
+        const res = await doImportIssues(text, []);
+        if (res) closeOverlay();
+        return;
+      }
+      showReactivationStep(root, text, reactivations, originalBody);
     });
     textarea.focus();
   });

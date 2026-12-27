@@ -263,6 +263,7 @@ pub fn run() {
             commands::auto_assign,
             commands::parse_and_apply_sheet,
             commands::import_issues,
+            commands::preview_import_issues,
             commands::upsert_truck,
             commands::bulk_add_trucks,
             commands::bulk_set_truck_status,

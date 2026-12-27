@@ -18,8 +18,8 @@ pub enum CoreError {
 }
 
 pub use io_formats::{
-    format_copy_trucks, format_spare_list, import_legacy_v05_json, parse_issue_report, parse_sheet,
-    PasteMode,
+    format_copy_trucks, format_spare_list, import_legacy_v05_json, parse_issue_report,
+    parse_issue_report_with_options, parse_sheet, PasteMode, PendingReactivation,
 };
 pub use model::{
     normalize_key, AssignmentRow, DaySchedule, DispatchSettings, DriverRule, FleetData, Truck,
