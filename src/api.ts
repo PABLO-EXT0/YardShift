@@ -1,3 +1,4 @@
+import { getCarryoverDateLabel } from './carryover-date';
 // Typed Tauri IPC API client for YardShift.
 // Uses @tauri-apps/api/core invoke inside Tauri; falls back to a clean in-memory
 // preview store in plain browsers (starts empty; optional fictional preview loader).
@@ -232,10 +233,10 @@ function previewCarryovers(date: string, rows: AssignmentRow[]): CarryoverRow[] 
   const origin = previousDate.toISOString().slice(0, 10);
   const previousRows = previewStore.data.days[origin]?.rows ?? [];
   const isSolo2 = (row: AssignmentRow): boolean => /(?:^|[^a-z0-9])solo\s*2(?:$|[^a-z0-9])/i.test(`${row.route} ${row.cycle}`);
-  const hasAnyDate = (route: string): boolean => /(?:^|[^\d/])\d{1,2}\/\d{1,2}(?!\d|\/)/.test(route);
-  return previousRows.filter((row) => isSolo2(row) && row.truck.trim() && !hasAnyDate(row.route)
+  const originLabel = `${previousDate.getUTCMonth() + 1}/${previousDate.getUTCDate()}`;
+  return previousRows.filter((row) => isSolo2(row) && row.truck.trim() && !getCarryoverDateLabel(row.route, origin)
     && !rows.some((today) => today.name.trim().toLowerCase() === row.name.trim().toLowerCase()
-      && today.truck.trim().toLowerCase() === row.truck.trim().toLowerCase() && hasAnyDate(today.route)))
+      && today.truck.trim().toLowerCase() === row.truck.trim().toLowerCase() && getCarryoverDateLabel(today.route, date) === originLabel))
     .map((row) => ({ row: cloneData(row), origin_date: origin }));
 }
 

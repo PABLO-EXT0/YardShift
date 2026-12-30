@@ -619,7 +619,7 @@ function buildRowsHtml(
                   aria-selected="${!synthetic && state.selectedRowIndices.has(index) ? 'true' : 'false'}"
                   tabindex="${synthetic ? '-1' : '0'}"
                 >
-                  <span class="row-index row-drag-handle" data-row-drag-handle="${index}" title="Click to select, drag to reorder row" aria-label="Select or drag to reorder row ${index + 1}">
+                  <span class="row-index${synthetic ? '' : ' row-drag-handle'}" ${synthetic ? '' : `data-row-drag-handle="${index}" title="Click to select, drag to reorder row" aria-label="Select or drag to reorder row ${index + 1}"`}>
                     <span class="row-num">${displayIndex + 1}</span>
                     ${synthetic ? '' : `<span class="row-grip">${icon('grip', 13)}</span>`}
                   </span>

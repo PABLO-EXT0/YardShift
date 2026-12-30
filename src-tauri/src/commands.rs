@@ -117,12 +117,16 @@ fn is_solo_two(row: &AssignmentRow) -> bool {
     [row.route.as_str(), row.cycle.as_str()]
         .iter()
         .any(|value| {
-            value
-                .to_ascii_lowercase()
+            let lower = value.to_ascii_lowercase();
+            let mut words = lower
                 .split(|c: char| !c.is_ascii_alphanumeric())
-                .collect::<Vec<_>>()
-                .windows(2)
-                .any(|parts| parts[0] == "solo" && parts[1] == "2")
+                .filter(|word| !word.is_empty());
+            let mut last = "";
+            words.any(|word| {
+                let matches = word == "solo2" || (last == "solo" && word == "2");
+                last = word;
+                matches
+            })
         })
 }
 
@@ -203,21 +207,18 @@ fn build_day_view(date: &str, data: &FleetData, can_undo: bool) -> DayViewRespon
         .map(|d| previous_day_solo2_rows(data, d))
         .unwrap_or_default();
     let mut validation_rows = rows.clone();
-    validation_rows.extend(carryover_rows.iter().map(|entry| entry.row.clone()));
-    let mut issues = validate_issues_for_date(&rows, &data.fleet, &data.settings, board_date);
-    let reserved: std::collections::HashSet<String> = carryover_rows
-        .iter()
-        .map(|entry| entry.row.truck.trim().to_uppercase())
-        .filter(|id| !id.is_empty())
-        .collect();
-    for (index, row) in rows.iter().enumerate() {
-        if !row.truck.trim().is_empty() && reserved.contains(&row.truck.trim().to_uppercase()) {
-            issues[index].push(RowIssue::error(
-                "duplicate_carryover",
-                "Truck is still out on yesterday's Solo 2 tour.",
-            ));
+    validation_rows.extend(carryover_rows.iter().map(|entry| {
+        let mut row = entry.row.clone();
+        // Tag the transient validation row so the existing validator identifies
+        // duplicate carryovers and calculates sleeper reserve from all occupancy.
+        if let Some(origin) = board_date.map(|d| d - chrono::Duration::days(1)) {
+            row.route = format!("{} {}", row.route, origin.format("%-m/%-d"));
         }
-    }
+        row
+    }));
+    let mut issues =
+        validate_issues_for_date(&validation_rows, &data.fleet, &data.settings, board_date);
+    issues.truncate(rows.len());
     let spares = free_spares(&validation_rows, &data.fleet);
     let spare_sleepers = spares
         .iter()
@@ -1697,7 +1698,7 @@ mod solo2_carryover_tests {
         data.days.insert(
             "2026-12-29".into(),
             day(vec![
-                row("Driver One", "T-01", "Solo 2"),
+                row("Driver One", "T-01", "Solo2 12/29"),
                 row("Driver Two", "T-02", "Solo 1"),
                 row("Driver Three", "T-03", "Solo 2 12/28"),
             ]),
@@ -1706,6 +1707,10 @@ mod solo2_carryover_tests {
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].row.truck, "T-01");
         assert_eq!(result[0].origin_date, "2026-12-29");
+        assert!(
+            previous_day_solo2_rows(&data, NaiveDate::from_ymd_opt(2026, 12, 31).unwrap())
+                .is_empty()
+        );
     }
 
     #[test]
