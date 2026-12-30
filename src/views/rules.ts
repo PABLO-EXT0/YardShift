@@ -214,6 +214,7 @@ const DEMO_PREVIEW_ROWS: LivePreviewRow[] = [
 let lastSavedRetentionDays = 14;
 let autoSaveTimer: number | null = null;
 let lastShellSettingsRev = -1;
+let lastShellPreferencesRev: number | undefined;
 let lastSystemBackupsSig = '';
 let lastSystemUpdateSig = '';
 
@@ -433,7 +434,7 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
         <div>
           <h1 style="margin:0;font-size:24px;font-weight:700;letter-spacing:-0.025em;color:var(--text-primary);">Rules &amp; settings</h1>
           <p style="margin:5px 0 0;font-size:13px;color:var(--text-muted);">
-            ${isTeamWeb() ? 'Shared dispatch rules are maintained by the workspace owner.' : 'Changes save automatically across alerts, dispatch defaults, driver rules, and phone notifications.'}
+            ${isTeamWeb() ? 'Alerts, colors, dispatch defaults and phone alerts are personal. Driver rules are shared.' : 'Changes save automatically across alerts, dispatch defaults, driver rules, and phone notifications.'}
           </p>
         </div>
         <span class="badge badge-mint rules-autosave-pill" id="rules-autosave-pill" aria-live="polite">Saved</span>
@@ -637,7 +638,7 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
               </div>
               <label class="field" style="max-width:260px;">
                 <span class="field-label">Keep assignment history (days)</span>
-                <input class="input tabular" id="history-retention-days" type="number" min="1" max="3650" step="1" value="${s.retention_days}" />
+                <input class="input tabular" id="history-retention-days" type="number" min="1" max="3650" step="1" value="${s.retention_days}"${isTeamWeb() && document.documentElement.dataset.teamAccess !== 'owner' ? ' disabled' : ''} />
                 <span class="field-hint">Choose 365 for about a year. Existing personal settings are preserved until you change this.</span>
                 <span class="field-hint" id="history-retention-error" role="status" style="color:var(--amber-warn);"></span>
               </label>
@@ -770,6 +771,10 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
     });
     layoutEl.classList.toggle('is-single-col', nextTab !== 'alerts');
   });
+
+  if (isTeamWeb() && document.documentElement.dataset.teamAccess === 'readonly') {
+    shell.querySelector<HTMLElement>('#rules-pane-drivers')?.setAttribute('inert', '');
+  }
 
   const currentSettings = (): DispatchSettings => state.snapshot?.data.settings ?? s;
 
@@ -1016,6 +1021,7 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
     const ok = await doUpdateSettings(next, { silent: true });
     if (ok) {
       lastShellSettingsRev = state.snapshot?.data.revision ?? lastShellSettingsRev;
+      lastShellPreferencesRev = state.snapshot?.preferences_revision;
       setAutosavePill(shell, 'Saved', 'saved');
     } else {
       setAutosavePill(shell, 'Save failed', 'error');
@@ -1284,6 +1290,7 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
   });
 
   lastShellSettingsRev = snap.data.revision;
+  lastShellPreferencesRev = snap.preferences_revision;
   lastSystemBackupsSig = `${state.backupsLoading}|${state.backups.join('\x01')}`;
   lastSystemUpdateSig = `${state.updateBusy}|${state.updateInfo?.available ?? ''}|${state.updateInfo?.latest_version ?? ''}|${state.appVersion}`;
   refreshLiveReaction();
@@ -1320,8 +1327,9 @@ function updateRulesView(shell: HTMLElement): void {
   const activeTag = document.activeElement?.tagName ?? '';
   const isEditingField =
     activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
-  if (snap.data.revision !== lastShellSettingsRev && !isEditingField) {
+  if ((snap.data.revision !== lastShellSettingsRev || snap.preferences_revision !== lastShellPreferencesRev) && !isEditingField) {
     lastShellSettingsRev = snap.data.revision;
+    lastShellPreferencesRev = snap.preferences_revision;
     const s = snap.data.settings;
     const alertListEl = shell.querySelector('#alert-config-list');
     if (alertListEl) alertListEl.innerHTML = alertRowsHtml(s);

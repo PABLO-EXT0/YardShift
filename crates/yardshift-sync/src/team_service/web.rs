@@ -4,6 +4,9 @@ use axum::http::{header::HeaderName, HeaderValue};
 
 mod dispatch;
 mod notifications;
+mod preferences;
+
+pub(super) use preferences::migrate as migrate_preferences;
 
 const COOKIE: &str = "__Host-yardshift";
 const SESSION_HOURS: i64 = 12;
@@ -28,6 +31,10 @@ struct Account {
     code_hash: String,
     #[serde(default)]
     notifications: notifications::PrivateAlerts,
+    #[serde(default)]
+    preferences: Option<preferences::PersonalRules>,
+    #[serde(default)]
+    preferences_revision: u64,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -208,10 +215,14 @@ struct BrowserStatus {
     ready: bool,
     workspace: Option<String>,
     revision: Option<u64>,
+    preferences_revision: Option<u64>,
     member: Option<Member>,
 }
 
 fn status(workspace: Option<&Workspace>, actor: Option<(String, Member)>) -> BrowserStatus {
+    let preferences_revision = actor
+        .as_ref()
+        .and_then(|(id, _)| workspace?.web.users.get(id).map(|a| a.preferences_revision));
     let member = actor.map(|(_, m)| m);
     let ready = workspace.is_some_and(|w| !w.web.users.is_empty());
     let visible = workspace.filter(|_| member.is_some());
@@ -219,6 +230,7 @@ fn status(workspace: Option<&Workspace>, actor: Option<(String, Member)>) -> Bro
         ready,
         workspace: visible.map(|w| w.snapshot.workspace.clone()),
         revision: visible.map(|w| w.snapshot.revision),
+        preferences_revision,
         member,
     }
 }
@@ -385,12 +397,15 @@ async fn enroll(
     let id = actor.id.clone();
     let code = token();
     actor.device = "Browser".into();
+    let preferences = preferences::PersonalRules::from_settings(&next.snapshot.data.settings);
     next.web.users.insert(
         id.clone(),
         Account {
             member: actor.clone(),
             code_hash: digest(&code),
             notifications: Default::default(),
+            preferences: Some(preferences),
+            preferences_revision: 0,
         },
     );
     actor.device.clone_from(&device);
@@ -541,12 +556,15 @@ async fn add_account(
         return Err(ApiError::conflict());
     }
     let code = token();
+    let preferences = preferences::for_account(&next, &actor.id);
     next.web.users.insert(
         member.id.clone(),
         Account {
             member: member.clone(),
             code_hash: digest(&code),
             notifications: Default::default(),
+            preferences: Some(preferences),
+            preferences_revision: 0,
         },
     );
     record(

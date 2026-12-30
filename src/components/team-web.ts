@@ -65,7 +65,8 @@ async function refresh(force = false): Promise<void> {
     const modal = document.querySelector('#overlay-root [role=dialog], #overlay-root .modal, .board-row input:focus');
     const editingField = document.activeElement?.matches('input, textarea, select, [contenteditable=true]');
     if (!state.busy && !state.loading && !modal && (!editingField || force) &&
-        status.revision !== state.snapshot?.data.revision) {
+        (status.revision !== state.snapshot?.data.revision ||
+          status.preferences_revision !== state.snapshot?.preferences_revision)) {
       await loadBoard(state.date);
     }
     const banner = document.getElementById('team-status-bar');

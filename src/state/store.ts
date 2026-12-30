@@ -695,6 +695,7 @@ function applyMutation(res: MutationResult, date = state.date, flashRows?: numbe
   state.snapshot = {
     date,
     data: res.data,
+    preferences_revision: res.preferences_revision,
     rows: dayRows,
     carryover_rows: res.carryover_rows ?? state.snapshot?.carryover_rows ?? [],
     issues: res.issues,
@@ -1167,6 +1168,7 @@ export async function doUpdateSettings(
     state.snapshot = {
       date: state.date,
       data: res.data,
+      preferences_revision: res.preferences_revision,
       rows: dayRows,
       carryover_rows: res.carryover_rows ?? state.snapshot?.carryover_rows ?? [],
       issues: res.issues,

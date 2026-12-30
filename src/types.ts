@@ -92,6 +92,7 @@ export interface RowIssue {
 export type PasteMode = 'table' | 'names' | 'trucks' | 'refresh';
 
 export interface BoardSnapshot {
+  preferences_revision?: number;
   date: string;
   data: FleetData;
   rows: AssignmentRow[];
@@ -104,6 +105,7 @@ export interface BoardSnapshot {
 }
 
 export interface MutationResult {
+  preferences_revision?: number;
   data: FleetData;
   issues: RowIssue[][];
   spares: string[];

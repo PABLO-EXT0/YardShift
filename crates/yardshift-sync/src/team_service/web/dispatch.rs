@@ -176,14 +176,15 @@ async fn board(
 ) -> WebResult<Json<Value>> {
     let store = state.service.workspace.lock().await;
     let workspace = store.as_ref().ok_or_else(ApiError::unauthorized)?;
-    let (_, actor) = authenticate_web(workspace, &headers)?;
+    let (id, actor) = authenticate_web(workspace, &headers)?;
     browser_date(&date)?;
-    let data = &workspace.snapshot.data;
-    let view = build_day_view(date.trim(), data, can_undo(workspace, &actor));
+    let data = preferences::data_for(workspace, &id);
+    let view = build_day_view(date.trim(), &data, can_undo(workspace, &actor));
     Ok(Json(json!({
         "date": view.date, "data": data, "rows": view.rows, "carryover_rows": view.carryover_rows,
         "issues": view.issues, "spares": view.free_spares, "spare_sleepers": view.counts.spare_sleepers,
         "can_undo": view.can_undo, "preview_mode": false,
+        "preferences_revision": workspace.web.users[&id].preferences_revision,
     })))
 }
 
@@ -195,12 +196,10 @@ async fn action(
     same_origin(&state, &headers)?;
     let mut store = state.service.workspace.lock().await;
     let mut workspace = store.as_ref().ok_or_else(ApiError::unauthorized)?.clone();
-    let (_, actor) = authenticate_web(&workspace, &headers)?;
-    if !actor.role.can_edit()
-        || (matches!(
-            request.op,
-            Action::UpdateSettings { .. } | Action::ImportInitial { .. }
-        ) && actor.role != Role::Owner)
+    let (id, actor) = authenticate_web(&workspace, &headers)?;
+    let settings_update = matches!(&request.op, Action::UpdateSettings { .. });
+    if (!actor.role.can_edit() && !settings_update)
+        || (matches!(&request.op, Action::ImportInitial { .. }) && actor.role != Role::Owner)
     {
         return Err(ApiError::forbidden().into());
     }
@@ -220,6 +219,7 @@ async fn action(
     let original = workspace.snapshot.data.clone();
     let undoing = matches!(&request.op, Action::Undo);
     let imported = matches!(&request.op, Action::ImportInitial { .. });
+    let mut personal_changed = false;
     let (message, changes) = if undoing {
         if !can_undo(&workspace, &actor) {
             return Err(WebError(
@@ -244,8 +244,30 @@ async fn action(
             format!("Undid workspace revision {}", request.revision),
             Vec::new(),
         )
+    } else if let Action::UpdateSettings { settings } = request.op {
+        let shared = &original.settings;
+        if settings.retention_days != shared.retention_days && actor.role != Role::Owner {
+            return Err(ApiError::forbidden().into());
+        }
+        if settings.driver_rules != shared.driver_rules && !actor.role.can_edit() {
+            return Err(ApiError::forbidden().into());
+        }
+        personal_changed = preferences::update(&mut workspace, &id, &settings);
+        workspace.snapshot.data.settings.retention_days = settings.retention_days;
+        workspace.snapshot.data.settings.driver_rules = settings.driver_rules;
+        ("Rules saved".into(), Vec::new())
     } else {
-        apply(&mut workspace.snapshot.data, &key, date, rev, request.op)?
+        // Dispatch actions use the current actor's preferences, while only
+        // their resulting board/fleet edits become part of the shared store.
+        let mut effective_data = preferences::data_for(&workspace, &id);
+        let result = apply(&mut effective_data, &key, date, rev, request.op)?;
+        if imported {
+            personal_changed = preferences::update(&mut workspace, &id, &effective_data.settings);
+        } else {
+            effective_data.settings.clone_from(&original.settings);
+        }
+        workspace.snapshot.data = effective_data;
+        result
     };
     if workspace.snapshot.data != original {
         normalize(&mut workspace.snapshot.data)?;
@@ -278,10 +300,14 @@ async fn action(
         );
         state.service.save(&workspace)?;
         *store = Some(workspace.clone());
+    } else if personal_changed {
+        state.service.save(&workspace)?;
+        *store = Some(workspace.clone());
     }
-    let view = build_day_view(&key, &workspace.snapshot.data, can_undo(&workspace, &actor));
+    let data = preferences::data_for(&workspace, &id);
+    let view = build_day_view(&key, &data, can_undo(&workspace, &actor));
     Ok(Json(json!({
-        "data": workspace.snapshot.data, "issues": view.issues, "carryover_rows": view.carryover_rows,
+        "data": data, "preferences_revision": workspace.web.users[&id].preferences_revision, "issues": view.issues, "carryover_rows": view.carryover_rows,
         "spares": view.free_spares, "spare_sleepers": view.counts.spare_sleepers, "can_undo": view.can_undo,
         "message": message, "changes": changes,
     })))
@@ -566,10 +592,7 @@ fn apply(
             }
             format!("Updated {changed} truck statuses")
         }
-        Action::UpdateSettings { settings } => {
-            data.settings = *settings;
-            "Shared dispatch rules updated".into()
-        }
+        Action::UpdateSettings { .. } => return Err("Use the account rules operation.".into()),
         Action::ImportIssues {
             text,
             keep_blocked_ids,
@@ -691,8 +714,9 @@ async fn read(
     same_origin(&state, &headers)?;
     let store = state.service.workspace.lock().await;
     let workspace = store.as_ref().ok_or_else(ApiError::unauthorized)?;
-    let (_, actor) = authenticate_web(workspace, &headers)?;
-    let data = &workspace.snapshot.data;
+    let (id, actor) = authenticate_web(workspace, &headers)?;
+    let effective_data = preferences::data_for(workspace, &id);
+    let data = &effective_data;
     let rows = |date: &str, carry: bool| -> Result<Vec<AssignmentRow>, String> {
         let parsed = browser_date(date)?;
         let mut rows = data

@@ -127,6 +127,24 @@ try {
   const ownerSession = await sameOriginJson(owner, '/web/session');
   assert.equal(ownerSession.status, 200);
   assert.equal(ownerSession.body.member?.role, 'owner');
+  const preferenceDate = new Date().toISOString().slice(0, 10);
+  const preferenceBoard = page => sameOriginJson(page, `/web/board/${preferenceDate}`);
+  const updateRules = async (page, patch) => {
+    const current = await preferenceBoard(page);
+    return sameOriginJson(page, '/web/action', 'POST', {
+      date: preferenceDate, revision: current.body.data.revision,
+      kind: 'update_settings', settings: { ...current.body.data.settings, ...patch },
+    });
+  };
+  const initialOwner = await preferenceBoard(owner);
+  const ownerDefaults = await updateRules(owner, {
+    preferred_priority_tag_or_prefix: 'FIXTURE-OWNER',
+    hidden_issue_codes: ['duplicate'],
+    alert_colors: { duplicate: 'amber' },
+  });
+  assert.equal(ownerDefaults.status, 200);
+  assert.equal(ownerDefaults.body.data.revision, initialOwner.body.data.revision);
+  assert.equal(ownerDefaults.body.preferences_revision, 1);
   await owner.getByRole('button', { name: 'Team admin' }).click();
   await owner.locator('#web-add-account input[name="name"]').fill('CI Manager');
   await owner.locator('#web-add-account select[name="role"]').selectOption('dispatcher');
@@ -175,6 +193,31 @@ try {
   const secondDevice = await login(secondDeviceContext, dispatcherCode, 'dispatcher-phone');
   assert.equal(secondDevice.session.member.id, dispatch.session.member.id, "Same person's code must identify the same account on a second device.");
   assert.notEqual(secondDevice.session.member.device, dispatch.session.member.device, 'Each device session should record its own device label.');
+
+  const seeded = await preferenceBoard(dispatch.page);
+  assert.equal(seeded.body.data.settings.preferred_priority_tag_or_prefix, 'FIXTURE-OWNER');
+  assert.deepEqual(seeded.body.data.settings.hidden_issue_codes, ['duplicate']);
+  assert.deepEqual(seeded.body.data.settings.alert_colors, { duplicate: 'amber' });
+  assert.equal((await updateRules(owner, { preferred_priority_tag_or_prefix: 'FIXTURE-NEW' })).status, 200);
+  assert.equal((await preferenceBoard(dispatch.page)).body.data.settings.preferred_priority_tag_or_prefix, 'FIXTURE-OWNER');
+  const auditBefore = await sameOriginJson(owner, '/web/audit');
+  const privateSave = await updateRules(dispatch.page, {
+    preferred_priority_tag_or_prefix: 'FIXTURE-DISPATCH',
+    hidden_issue_codes: [],
+    alert_colors: { duplicate: 'mint' },
+  });
+  assert.equal(privateSave.status, 200);
+  assert.equal(privateSave.body.data.revision, seeded.body.data.revision);
+  assert.equal(privateSave.body.preferences_revision, 1);
+  assert.equal((await preferenceBoard(secondDevice.page)).body.data.settings.preferred_priority_tag_or_prefix, 'FIXTURE-DISPATCH');
+  assert.equal((await preferenceBoard(owner)).body.data.settings.preferred_priority_tag_or_prefix, 'FIXTURE-NEW');
+  assert.deepEqual((await sameOriginJson(owner, '/web/audit')).body, auditBefore.body);
+  assert.equal((await updateRules(dispatch.page, { retention_days: 1 })).status, 403);
+  const sharedDriverRules = [{ driver_name: 'Synthetic Driver', preferred_unit: 'TRK-101' }];
+  const sharedRules = await updateRules(dispatch.page, { driver_rules: sharedDriverRules });
+  assert.equal(sharedRules.status, 200);
+  assert.equal(sharedRules.body.data.revision, seeded.body.data.revision + 1);
+  assert.equal((await preferenceBoard(owner)).body.data.settings.driver_rules[0].driver_name, 'Synthetic Driver');
 
   const priorDate = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
   const initialImportFixture = JSON.stringify({

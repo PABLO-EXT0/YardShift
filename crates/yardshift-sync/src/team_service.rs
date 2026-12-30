@@ -147,11 +147,14 @@ impl TeamService {
             .truncate(false)
             .open(path.with_extension("lock"))?;
         lock.try_lock()?;
-        let workspace: Option<Workspace> = match fs::read(&path) {
+        let mut workspace: Option<Workspace> = match fs::read(&path) {
             Ok(raw) => Some(serde_json::from_slice(&raw)?),
             Err(err) if err.kind() == io::ErrorKind::NotFound => None,
             Err(err) => return Err(err.into()),
         };
+        if let Some(workspace) = workspace.as_mut() {
+            web::migrate_preferences(workspace);
+        }
         let setup_secret = setup_secret.filter(|value| {
             value.len() >= 32 && value.len() <= 256 && value.bytes().all(|b| b.is_ascii_graphic())
         });

@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: ["codex/team-web-pilot", "codex/yardshift-web-ci", "codex/yardshift-web-ntfy", "codex/team-web-integrated"]
+    branches: ["codex/team-web-pilot", "codex/yardshift-web-ci", "codex/yardshift-web-ntfy", "codex/team-web-integrated", "codex/team-personal-rules"]
   workflow_dispatch:
 
 permissions:

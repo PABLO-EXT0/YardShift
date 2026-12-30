@@ -575,6 +575,8 @@ mod tests {
                     member,
                     code_hash: digest(&token()),
                     notifications: alerts.clone(),
+                    preferences: None,
+                    preferences_revision: 0,
                 },
             );
         }

@@ -13,6 +13,7 @@ export interface WebSession {
   ready: boolean;
   workspace: string | null;
   revision: number | null;
+  preferences_revision: number | null;
   member: WebMember | null;
 }
 export interface WebChange {
