@@ -42,6 +42,10 @@ function normalize(value: string): string {
   return value.trim().replace(/\s+/g, ' ').toLocaleLowerCase();
 }
 
+function routeIdentity(route: string): string {
+  return normalize(route.replace(/(?:^|[^\\d/])\\d{1,2}\\/\\d{1,2}(?!\\d|\\/)/g, ' '));
+}
+
 /**
  * The board stores a tour on its start date. Some older/manual boards also contain a
  * copied carry-over row on the following day, sometimes with an M/D route marker.
