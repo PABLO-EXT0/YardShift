@@ -880,6 +880,7 @@ export function loadFictionalPreview(): void {
 }
 
 export async function changeDate(date: string): Promise<void> {
+  if (isTeamWeb() && state.busy) return;
   state.selectedRowIndex = null;
   state.selectedRowIndices.clear();
   state.lastSelectedRowIndex = null;

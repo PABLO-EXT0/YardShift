@@ -171,7 +171,7 @@ async fn board(
     let store = state.service.workspace.lock().await;
     let workspace = store.as_ref().ok_or_else(ApiError::unauthorized)?;
     authenticate_web(workspace, &headers)?;
-    validate_date(&date)?;
+    browser_date(&date)?;
     let data = &workspace.snapshot.data;
     let view = build_day_view(date.trim(), data, false);
     Ok(Json(json!({
@@ -202,7 +202,7 @@ async fn action(
                 .into(),
         ));
     }
-    let date = validate_date(&request.date)?;
+    let date = browser_date(&request.date)?;
     let key = date.to_string();
     let rev = request
         .revision
@@ -537,6 +537,14 @@ fn apply(
     Ok((message, changes))
 }
 
+fn browser_date(value: &str) -> Result<NaiveDate, String> {
+    let date = validate_date(value)?;
+    if value.len() != 10 || date.to_string() != value {
+        return Err("Assignment date must use YYYY-MM-DD.".into());
+    }
+    Ok(date)
+}
+
 fn row_at<'a>(data: &'a FleetData, key: &str, index: usize) -> Result<&'a AssignmentRow, String> {
     data.days
         .get(key)
@@ -573,7 +581,7 @@ async fn read(
     authenticate_web(workspace, &headers)?;
     let data = &workspace.snapshot.data;
     let rows = |date: &str, carry: bool| -> Result<Vec<AssignmentRow>, String> {
-        let parsed = validate_date(date)?;
+        let parsed = browser_date(date)?;
         let mut rows = data
             .days
             .get(date)
