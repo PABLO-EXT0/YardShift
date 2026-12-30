@@ -3,6 +3,7 @@ use axum::body::Body;
 use axum::http::{header::HeaderName, HeaderValue};
 
 mod dispatch;
+mod notifications;
 
 const COOKIE: &str = "__Host-yardshift";
 const SESSION_HOURS: i64 = 12;
@@ -25,6 +26,8 @@ struct UndoPoint {
 struct Account {
     member: Member,
     code_hash: String,
+    #[serde(default)]
+    notifications: notifications::PrivateAlerts,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -40,6 +43,7 @@ struct WebState {
     dist: Arc<PathBuf>,
     origin: Arc<String>,
     throttle: Arc<Mutex<Throttle>>,
+    notifications: notifications::NotificationService,
 }
 
 struct Throttle {
@@ -60,8 +64,11 @@ pub fn router(service: TeamService, dist: PathBuf, origin: String) -> io::Result
     if !dist.join("index.html").is_file() {
         return Err(io::Error::other("YARDSHIFT_WEB_DIST has no index.html."));
     }
+    let notifications = notifications::NotificationService::from_env()?;
+    notifications.spawn(service.clone());
     let state = WebState {
         service,
+        notifications,
         dist: Arc::new(dist),
         origin: Arc::new(origin),
         throttle: Arc::new(Mutex::new(Throttle {
@@ -83,6 +90,7 @@ pub fn router(service: TeamService, dist: PathBuf, origin: String) -> io::Result
         .route("/web/admin/:id/rotate", post(rotate_account))
         .route("/web/audit", get(web_audit))
         .merge(dispatch::routes())
+        .merge(notifications::routes())
         .layer(DefaultBodyLimit::max(MAX_TEAM_BODY))
         .layer(axum::middleware::from_fn(browser_headers))
         .with_state(state))
@@ -382,6 +390,7 @@ async fn enroll(
         Account {
             member: actor.clone(),
             code_hash: digest(&code),
+            notifications: Default::default(),
         },
     );
     actor.device.clone_from(&device);
@@ -537,6 +546,7 @@ async fn add_account(
         Account {
             member: member.clone(),
             code_hash: digest(&code),
+            notifications: Default::default(),
         },
     );
     record(

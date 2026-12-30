@@ -48,3 +48,24 @@ To roll back a web/server release, stop the YardShift service, point `current` b
 ## Local CI TLS fixture
 
 The GitHub smoke test uses a throwaway certificate and a loopback-only reverse proxy. Playwright ignores that certificate only for the test browser context; it does not change the app, server, or production TLS verification. The temporary server/store/credential are deleted when the job ends. This exception is not suitable for deployment.
+
+## Phone arrival alerts
+
+Each signed-in account can opt in under **Rules → Phone Alerts (ntfy)**. Subscribe to your
+topic in the ntfy phone app, then enter that same topic, choose the schedule timezone and lead,
+save, and send a test. Account settings do not sync to the personal desktop app. Shared row
+mute controls continue to apply to scheduled alerts.
+
+The service publishes generic reminders over HTTPS to ntfy.sh by default. To use a different
+operator-approved public ntfy host, set `YARDSHIFT_NTFY_ENDPOINT=https://NTFY-HOSTNAME` in the
+private service environment and restart YardShift. The destination must be an HTTPS origin
+(no path or credentials); browsers cannot change it. Protected topics requiring ntfy credentials
+are not supported in this pilot. On a public server, use private, long random topic names. Do
+not share them or include identifiers in them. ntfy receives topic and delivery timing, but
+not driver names, truck numbers, routes, or scheduled times in the message.
+
+The server checks for due reminders even with every browser closed. After a restart it
+picks up due reminders up to five minutes late, provided it has not already claimed them.
+Delivery is best-effort: a temporary ntfy failure, ambiguous network result, or crash after
+claiming does not cause a second send. Access revocation prevents future account reminders;
+logging out does not disable them.
