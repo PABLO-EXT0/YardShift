@@ -32,6 +32,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "YardShift team service is listening on {}",
         listener.local_addr()?
     );
-    axum::serve(listener, service.router()).await?;
+    let router = match (
+        std::env::var_os("YARDSHIFT_WEB_DIST"),
+        std::env::var("YARDSHIFT_WEB_ORIGIN"),
+    ) {
+        (Some(dist), Ok(origin)) => {
+            yardshift_sync::team_service::web::router(service, dist.into(), origin)?
+        }
+        (None, Err(std::env::VarError::NotPresent)) => service.router(),
+        _ => {
+            return Err(io::Error::other(
+                "Configure both YARDSHIFT_WEB_DIST and YARDSHIFT_WEB_ORIGIN.",
+            )
+            .into())
+        }
+    };
+    axum::serve(listener, router).await?;
     Ok(())
 }

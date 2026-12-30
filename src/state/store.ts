@@ -1,3 +1,4 @@
+import { bindTeamWebBoardRevision, isTeamWeb } from '../team-web-api';
 import { getCarryoverDateLabel } from '../carryover-date';
 export { getCarryoverDateLabel } from '../carryover-date';
 // Central reactive state store and pure helpers for YardShift.
@@ -700,7 +701,7 @@ function applyMutation(res: MutationResult, date = state.date, flashRows?: numbe
     spares: res.spares.filter((id) => !assignedSet.has(id.trim().toUpperCase())),
     spare_sleepers: res.spare_sleepers,
     can_undo: res.can_undo,
-    preview_mode: !isTauriRuntime(),
+    preview_mode: !isTauriRuntime() && !isTeamWeb(),
   };
   state.savedLabel = 'Saved';
   emitStatus();
@@ -839,26 +840,34 @@ export function clearBoardRowSelection(): void {
   }
 }
 
+bindTeamWebBoardRevision(() => state.snapshot?.date === state.date ? state.snapshot?.data.revision : undefined);
+
+let teamLoadSequence = 0;
 export async function loadBoard(date = state.date): Promise<void> {
+  const teamLoad = isTeamWeb() ? ++teamLoadSequence : 0;
   state.loading = true;
   state.error = null;
   state.date = date;
   notify();
   try {
-    state.snapshot = await getBoard(date);
+    const snapshot = await getBoard(date);
+    if (teamLoad && teamLoad !== teamLoadSequence) return;
+    state.snapshot = snapshot;
     state.savedLabel = 'Saved';
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     state.error = msg;
     showToast(msg, 'danger');
   } finally {
-    state.loading = false;
-    notify();
+    if (!teamLoad || teamLoad === teamLoadSequence) {
+      state.loading = false;
+      notify();
+    }
   }
 }
 
 export function loadFictionalPreview(): void {
-  if (isTauriRuntime()) return;
+  if (isTauriRuntime() || isTeamWeb()) return;
   state.snapshot = loadPreviewData(state.date);
   state.boardFilter = 'all';
   state.search = '';
@@ -1162,7 +1171,7 @@ export async function doUpdateSettings(
       spares: res.spares.filter((id) => !assignedSet.has(id.trim().toUpperCase())),
       spare_sleepers: res.spare_sleepers,
       can_undo: res.can_undo,
-      preview_mode: !isTauriRuntime(),
+      preview_mode: !isTauriRuntime() && !isTeamWeb(),
     };
     state.savedLabel = 'Saved';
     emitStatus();

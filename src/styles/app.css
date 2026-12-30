@@ -3526,3 +3526,19 @@ html[data-team-access="readonly"] :is(
   pointer-events: none;
   opacity: .56;
 }
+
+/* Private browser pilot uses the same board palette and page shell as desktop. */
+.ys-team-web [hidden] { display: none !important; }
+.ys-web-auth { min-height: 100dvh; display: grid; align-items: center; justify-items: center; padding: 1.25rem; overflow: auto; }
+.ys-web-auth-card { width: min(100%, 28rem); padding: clamp(1.25rem, 5vw, 2rem); }
+.ys-web-auth-card h1 { margin: 1.1rem 0 .45rem; }
+.ys-web-auth-card p { margin: .25rem 0 .75rem; }
+.ys-web-form { display: grid; gap: .75rem; }
+.ys-web-field { display: grid; gap: .35rem; min-width: 0; }
+.ys-web-field .input { width: 100%; }
+.ys-web-auth .field-hint:empty, .ys-web-admin .field-hint:empty { display: none; }
+.ys-web-admin { width: min(calc(100vw - 2rem), 42rem); max-height: 84dvh; overflow-y: auto; margin: auto; }
+.ys-web-account { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding: .5rem 0; }
+.ys-web-audit { max-height: 16rem; overflow: auto; }
+.ys-web-audit li { margin-bottom: .6rem; }
+.ys-team-web #tb-qr-sync { display: none; }

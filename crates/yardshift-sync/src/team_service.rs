@@ -1,6 +1,8 @@
 //! Single-process team workspace service. Endpoints are intended for a TLS
 //! reverse proxy; the binary only listens on loopback.
 
+pub mod web;
+
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
@@ -114,6 +116,8 @@ struct Workspace {
     members: BTreeMap<String, Member>, // hashed bearer credential -> public metadata
     invites: BTreeMap<String, PendingInvite>,
     audit: Vec<AuditEntry>,
+    #[serde(default)]
+    web: web::Accounts,
 }
 
 #[derive(Clone)]
@@ -328,6 +332,7 @@ async fn create(
         members: BTreeMap::from([(digest(&secret), member.clone())]),
         invites: BTreeMap::new(),
         audit: Vec::new(),
+        web: web::Accounts::default(),
     };
     record(
         &mut workspace,
