@@ -108,6 +108,10 @@ async fn two_device_shift_handoff_safe_viewer_stale_draft_and_restart() {
         )
         .await
         .unwrap();
+    let fresh = client.revision(&phone.token).await.unwrap();
+    let unchanged = client.revision(&phone.token).await.unwrap();
+    assert_eq!(fresh.revision, unchanged.revision);
+    assert_eq!(fresh.updated_at, unchanged.updated_at);
     let before = client.snapshot(&phone.token).await.unwrap();
     let stale = Commit {
         base_revision: before.revision,
@@ -209,6 +213,10 @@ async fn two_device_shift_handoff_safe_viewer_stale_draft_and_restart() {
         .unwrap());
     assert_eq!(
         client.snapshot(&manager.token).await.unwrap_err().status,
+        Some(401)
+    );
+    assert_eq!(
+        client.revision(&manager.token).await.unwrap_err().status,
         Some(401)
     );
     let raw = fs::read_to_string(&path).unwrap();

@@ -257,16 +257,38 @@ pub async fn synchronize(app: &AppHandle, state: &AppState) -> Result<Option<Sta
     }
     let client = session.client()?;
     let result = if let Some(pending) = session.pending.as_ref().filter(|_| !session.conflict) {
-        client.commit(&session.token, pending).await
+        client.commit(&session.token, pending).await.map(Some)
     } else {
-        client.snapshot(&session.token).await
+        match client.revision(&session.token).await {
+            Ok(remote) if remote.revision < session.snapshot.revision => {
+                let mut next = session;
+                next.ready = false;
+                next.last_error = Some("Team server revision went backwards. Verify the server and rejoin after exporting any draft.".into());
+                let status = Status::from(&next);
+                state.lock_inner()?.team = Some(next);
+                let _ = app.emit("yardshift:team-changed", ());
+                return Ok(Some(status));
+            }
+            Ok(remote) if remote.revision > session.snapshot.revision && !session.conflict => {
+                client.snapshot(&session.token).await.map(Some)
+            }
+            Ok(_) => Ok(None),
+            Err(err) => Err(err),
+        }
     };
 
     let mut inner = state.lock_inner()?;
     let mut next = session.clone();
     let mut refresh_data = false;
     match result {
-        Ok(snapshot) => {
+        Ok(None) => {
+            next.ready = true;
+            if !next.conflict {
+                next.last_error = None;
+            }
+            next.last_synced_at = Some(now());
+        }
+        Ok(Some(snapshot)) => {
             if snapshot.revision < session.snapshot.revision {
                 next.ready = false;
                 next.last_error = Some("Team server revision went backwards. Verify the server and rejoin after exporting any draft.".into());

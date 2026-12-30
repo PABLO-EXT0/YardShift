@@ -54,6 +54,12 @@ pub struct JoinWorkspace {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Revision {
+    pub revision: u64,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct TeamSnapshot {
     pub workspace: String,
     pub revision: u64,
@@ -238,6 +244,11 @@ impl TeamClient {
 
     pub async fn join(&self, invite: &str, body: &JoinWorkspace) -> Result<Enrollment, TeamError> {
         self.call(Method::POST, "/v1/join", invite, Some(body))
+            .await
+    }
+
+    pub async fn revision(&self, token: &str) -> Result<Revision, TeamError> {
+        self.call::<Revision>(Method::GET, "/v1/revision", token, None::<&()>)
             .await
     }
 

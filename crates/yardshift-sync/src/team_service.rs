@@ -27,7 +27,8 @@ use yardshift_core::{trim_days, FleetData, SCHEMA_VERSION};
 
 use crate::team::{
     now, sanitize_team_data, Change, Commit, CreateWorkspace, Enrollment, IdentityInput, Invite,
-    InviteRequest, JoinWorkspace, Member, Role, TeamSnapshot, MAX_TEAM_BODY, MAX_TEAM_RETENTION,
+    InviteRequest, JoinWorkspace, Member, Revision, Role, TeamSnapshot, MAX_TEAM_BODY,
+    MAX_TEAM_RETENTION,
 };
 
 const MAX_MEMBERS: usize = 64;
@@ -175,6 +176,7 @@ impl TeamService {
             .route("/v1/workspace", post(create))
             .route("/v1/join", post(join))
             .route("/v1/state", get(read_state).put(commit))
+            .route("/v1/revision", get(read_revision))
             .route("/v1/audit", get(audit))
             .route("/v1/members", get(members))
             .route("/v1/members/:id", axum::routing::delete(revoke))
@@ -369,6 +371,19 @@ async fn join(
         member,
         snapshot,
         token: secret,
+    }))
+}
+
+async fn read_revision(
+    State(service): State<TeamService>,
+    headers: HeaderMap,
+) -> Result<Json<Revision>, ApiError> {
+    let state = service.workspace.lock().await;
+    let workspace = state.as_ref().ok_or_else(ApiError::missing)?;
+    authenticate(workspace, &headers)?;
+    Ok(Json(Revision {
+        revision: workspace.snapshot.revision,
+        updated_at: workspace.snapshot.updated_at.clone(),
     }))
 }
 
