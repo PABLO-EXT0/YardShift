@@ -176,6 +176,27 @@ try {
   assert.equal(secondDevice.session.member.id, dispatch.session.member.id, "Same person's code must identify the same account on a second device.");
   assert.notEqual(secondDevice.session.member.device, dispatch.session.member.device, 'Each device session should record its own device label.');
 
+  const priorDate = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+  const initialImportFixture = JSON.stringify({
+    fleet: {
+      'TRK-101': { make: 'Fixture Truck', sleep: false, status: 'Active', geo: true, note: '' },
+      'SLP-201': { make: 'Fixture Sleeper', sleep: true, status: 'On hold', geo: false, note: 'Fixture service' },
+    },
+    days: { [priorDate]: [{ name: 'Fixture Driver', truck: 'TRK-101', time: '05:00', route: 'Solo 2', cycle: 'OK', solo: true, lock: true, exception: '' }] },
+    updated: `${priorDate}T12:00:00Z`,
+  });
+  const importPreview = await sameOriginJson(owner, '/web/read', 'POST', {
+    kind: 'preview_initial_import', json: initialImportFixture,
+  });
+  assert.equal(importPreview.status, 200, 'Owner must be able to preview the initial import.');
+  assert.equal(importPreview.body.trucks, 2);
+  assert.equal(importPreview.body.days, 1);
+  assert.equal(importPreview.body.rows, 1);
+  const nonOwnerPreview = await sameOriginJson(dispatch.page, '/web/read', 'POST', {
+    kind: 'preview_initial_import', json: initialImportFixture,
+  });
+  assert.equal(nonOwnerPreview.status, 403, 'Only the owner may preview an initial import.');
+
   const defaultNotifications = await sameOriginJson(dispatch.page, '/web/notifications');
   assert.equal(defaultNotifications.status, 200);
   assert.equal(defaultNotifications.body.preferences.enabled, false);
@@ -206,8 +227,31 @@ try {
   await signedOut.close();
 
   const date = new Date().toISOString().slice(0, 10);
+  const emptyBoard = await sameOriginJson(owner, `/web/board/${date}`);
+  const imported = await sameOriginJson(owner, '/web/action', 'POST', {
+    date, revision: emptyBoard.body.data.revision, kind: 'import_initial',
+    json: initialImportFixture, confirmed: true,
+  });
+  assert.equal(imported.status, 200, 'Owner must be able to import fixture data into an empty workspace.');
+  assert.equal(Object.keys(imported.body.data.fleet).length, 2);
+  const nonEmptyPreview = await sameOriginJson(owner, '/web/read', 'POST', {
+    kind: 'preview_initial_import', json: initialImportFixture,
+  });
+  assert.equal(nonEmptyPreview.status, 422, 'Initial import preview must reject a non-empty workspace.');
+  const nonEmptyImport = await sameOriginJson(owner, '/web/action', 'POST', {
+    date, revision: imported.body.data.revision, kind: 'import_initial',
+    json: initialImportFixture, confirmed: true,
+  });
+  assert.equal(nonEmptyImport.status, 422, 'Initial import must not overwrite an existing workspace.');
   const before = await sameOriginJson(dispatch.page, `/web/board/${date}`);
   assert.equal(before.status, 200);
+  assert.ok(before.body.carryover_rows.some(entry => entry.origin_date === priorDate && entry.row.truck === 'TRK-101'), 'Yesterday’s Solo 2 must appear on the board without a date marker entered on the route.');
+  assert.ok(!before.body.spares.includes('TRK-101'), 'The carried-over truck must not appear as a spare.');
+  const reserved = await sameOriginJson(dispatch.page, '/web/action', 'POST', {
+    date, revision: before.body.data.revision, kind: 'add_assignment_row',
+    row: { name: 'Fictional CI Reserve Check', truck: 'TRK-101', time: '08:00', route: 'Local' },
+  });
+  assert.equal(reserved.status, 422, 'The browser must refuse to reassign a carried-over truck.');
   const mutation = await sameOriginJson(dispatch.page, '/web/action', 'POST', {
     date, revision: before.body.data.revision, kind: 'add_assignment_row',
     row: { name: 'Fictional CI Driver', truck: '', time: '09:00', route: 'Local' },
@@ -218,6 +262,31 @@ try {
   assert.ok(!JSON.stringify(shared.body).includes(fixtureTopic), 'Shared board must never contain a personal topic.');
   assert.ok(shared.body.rows.some(row => row.name === 'Fictional CI Driver'), 'A second device must fetch the saved mutation.');
   assert.equal(shared.body.data.updated_by, dispatch.session.member.id, 'Saved attribution must come from the authenticated account, not a client-supplied username.');
+
+  const dispatcherUndoState = await sameOriginJson(dispatch.page, `/web/board/${date}`);
+  const ownerUndoState = await sameOriginJson(owner, `/web/board/${date}`);
+  assert.equal(dispatcherUndoState.body.can_undo, true, 'The member who made the latest edit must be able to undo it.');
+  assert.equal(ownerUndoState.body.can_undo, false, 'A different member must not see the dispatcher undo as available.');
+  const deniedUndo = await sameOriginJson(owner, '/web/action', 'POST', {
+    date, revision: ownerUndoState.body.data.revision, kind: 'undo',
+  });
+  assert.equal(deniedUndo.status, 409, 'Another member cannot undo someone else’s edit.');
+  const undo = await sameOriginJson(dispatch.page, '/web/action', 'POST', {
+    date, revision: dispatcherUndoState.body.data.revision, kind: 'undo',
+  });
+  assert.equal(undo.status, 200, 'The member who made the latest edit must be able to undo it.');
+  const afterUndo = await sameOriginJson(secondDevice.page, `/web/board/${date}`);
+  assert.ok(!afterUndo.body.rows.some(row => row.name === 'Fictional CI Driver'), 'Undo must revert the dispatcher edit across devices.');
+  const coworkerEdit = await sameOriginJson(owner, '/web/action', 'POST', {
+    date, revision: afterUndo.body.data.revision, kind: 'add_assignment_row',
+    row: { name: 'Fictional Owner Driver', truck: '', time: '10:00', route: 'Local' },
+  });
+  assert.equal(coworkerEdit.status, 200, 'Owner/editor can make a later workspace change.');
+  const staleEdit = await sameOriginJson(dispatch.page, '/web/action', 'POST', {
+    date, revision: mutation.body.data.revision, kind: 'add_assignment_row',
+    row: { name: 'Stale Fictional Driver', truck: '', time: '11:00', route: 'Local' },
+  });
+  assert.equal(staleEdit.status, 409, 'A stale board revision must not overwrite a coworker’s newer change.');
 
   const viewerContext = await browser.newContext({ ignoreHTTPSErrors: true });
   const viewer = await login(viewerContext, viewerCode, 'viewer-tablet');
