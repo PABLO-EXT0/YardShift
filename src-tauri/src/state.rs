@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, Mutex};
 
 use chrono::Local;
 use yardshift_core::{load_fleet_data, save_with_backup, FleetData};
@@ -37,6 +38,8 @@ pub struct AppState {
     pub inner: Mutex<InnerState>,
     pub sync_server: tokio::sync::Mutex<Option<SyncServerHandle>>,
     pub sync_meta: Mutex<SyncRuntimeMeta>,
+    pub auto_sync_notify: Arc<tokio::sync::Notify>,
+    pub last_pushed_rev: Arc<AtomicU64>,
 }
 
 impl AppState {
@@ -68,6 +71,7 @@ impl AppState {
             last_synced_at: None,
         };
 
+        let initial_rev = data.revision;
         Ok(Self {
             data_dir,
             data_path,
@@ -83,6 +87,8 @@ impl AppState {
             }),
             sync_server: tokio::sync::Mutex::new(None),
             sync_meta: Mutex::new(sync_meta),
+            auto_sync_notify: Arc::new(tokio::sync::Notify::new()),
+            last_pushed_rev: Arc::new(AtomicU64::new(initial_rev)),
         })
     }
 
@@ -112,7 +118,19 @@ impl AppState {
         self.persist_data(&mut snapshot)
     }
 
+    pub fn request_auto_sync(&self) {
+        self.auto_sync_notify.notify_one();
+    }
+
     pub async fn sync_data_to_server(&self, latest: FleetData) {
+        self.sync_data_to_server_quiet(latest).await;
+        self.request_auto_sync();
+    }
+
+    /// Updates the embedded sync server's in-memory dataset without triggering an
+    /// outbound auto-sync notification (used when applying incoming remote merges
+    /// so paired devices never ping-pong).
+    pub async fn sync_data_to_server_quiet(&self, latest: FleetData) {
         let guard = self.sync_server.lock().await;
         if let Some(handle) = guard.as_ref() {
             handle.state.set_data(latest).await;

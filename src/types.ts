@@ -300,7 +300,7 @@ export interface UpdateInstallResult {
 
 // ── UI Motion & State Types ──────────────────────────────────────────────────
 
-export type ViewId = 'board' | 'fleet' | 'rules' | 'sync';
+export type ViewId = 'board' | 'fleet' | 'rules';
 
 export interface DragPillState {
   x: number;

@@ -1,14 +1,9 @@
-// YardShift entry point — mounts Aurora Spotlight Deck shell, navigation, shortcuts, and views.
+// YardShift entry point — mounts shell, navigation, shortcuts, and views.
 
 import './styles/app.css';
 import { isTauriRuntime } from './api';
 import { openCopyFallbackModal, openQrSyncModal, openRowComposerModal } from './components/modals';
 import { icon } from './icons';
-import { FxOverlay } from './motion/fx';
-import {
-  initAuroraSpotlight,
-  setAuroraSpotlightReducedMotion,
-} from './motion/spotlight';
 import {
   addDaysIso,
   changeDate,
@@ -35,7 +30,6 @@ import {
 } from './views/board';
 import { renderFleetView } from './views/fleet';
 import { renderRulesView } from './views/rules';
-import { renderSyncView } from './views/sync';
 
 const appRoot = document.getElementById('app') as HTMLElement;
 
@@ -56,13 +50,16 @@ const bottomNavEl = document.getElementById('bottom-nav') as HTMLElement;
 const toastStackEl = document.getElementById('toast-stack') as HTMLElement;
 
 syncReducedMotionClass();
-setAuroraSpotlightReducedMotion(state.reduceMotion);
-initAuroraSpotlight();
 
-const fx = new FxOverlay(undefined, { reducedMotion: state.reduceMotion });
+// Lightweight no-op shim so zero <canvas> overlays are mounted in the DOM.
+const fxNoop = {
+  setReducedMotion: (_reduced: boolean) => {},
+  setDragPill: (_pill: unknown) => {},
+  setEdgeScrollBadge: (_dir: unknown, _rect?: unknown) => {},
+  spawnSparks: (_x: number, _y: number, _count?: number) => {},
+};
+
 setMotionPrefListener((reduced) => {
-  fx.setReducedMotion(reduced);
-  setAuroraSpotlightReducedMotion(reduced);
   syncBoardReducedMotion(reduced);
 });
 
@@ -117,6 +114,28 @@ function updateTopbarClock(): void {
   }
 }
 
+function updateTopbarStatusInPlace(): void {
+  const inTauri = isTauriRuntime();
+  const savedText = document.getElementById('topbar-saved-text');
+  const savedDot = document.getElementById('topbar-saved-dot') as HTMLElement | null;
+  if (savedText) {
+    savedText.textContent = inTauri ? state.savedLabel : 'Preview';
+  }
+  if (savedDot) {
+    savedDot.style.background = !inTauri
+      ? 'var(--amber-warn)'
+      : state.savedLabel === 'Attention'
+        ? 'var(--danger)'
+        : state.busy
+          ? 'var(--accent)'
+          : 'var(--mint)';
+  }
+  const syncDot = document.getElementById('topbar-sync-dot') as HTMLElement | null;
+  if (syncDot) {
+    syncDot.hidden = !((state.syncStatus?.peers.length ?? 0) > 0);
+  }
+}
+
 function ensureTopbarClockTicker(): void {
   if (clockIntervalId !== null) return;
   clockIntervalId = window.setInterval(() => {
@@ -126,9 +145,10 @@ function ensureTopbarClockTicker(): void {
 
 function renderTopbar(): void {
   const tz = state.snapshot?.data.settings.ntfy_timezone || 'America/Chicago';
-  const key = `${state.view}|${state.date}|${state.savedLabel}|${state.appVersion}|${isTauriRuntime()}|${tz}`;
+  const key = `${state.view}|${state.date}|${state.appVersion}|${isTauriRuntime()}|${tz}`;
   if (key === lastTopbarKey) {
     updateTopbarClock();
+    updateTopbarStatusInPlace();
     return;
   }
   lastTopbarKey = key;
@@ -136,12 +156,12 @@ function renderTopbar(): void {
   const tomorrow = addDaysIso(today, 1);
   const inTauri = isTauriRuntime();
   const clockLabel = formatCockpitClock(tz);
+  const hasPeers = (state.syncStatus?.peers.length ?? 0) > 0;
 
-  const navItems: Array<{ id: ViewId; label: string; ic: 'board' | 'truck' | 'rules' | 'sync' }> = [
+  const navItems: Array<{ id: ViewId; label: string; ic: 'board' | 'truck' | 'rules' }> = [
     { id: 'board', label: 'Assignments', ic: 'board' },
     { id: 'fleet', label: 'Fleet', ic: 'truck' },
     { id: 'rules', label: 'Rules', ic: 'rules' },
-    { id: 'sync', label: 'Sync', ic: 'sync' },
   ];
 
   topbarEl.innerHTML = `
@@ -157,7 +177,7 @@ function renderTopbar(): void {
       </span>
     </div>
 
-    <nav class="nav-tabs au-spot" aria-label="Main views">
+    <nav class="nav-tabs" aria-label="Main views">
       ${navItems
         .map(
           (n) => `
@@ -182,13 +202,14 @@ function renderTopbar(): void {
         <button type="button" class="btn btn-ghost btn-icon btn-sm" id="tb-next-day" aria-label="Next day">${icon('chevronRight', 14)}</button>
       </div>
 
-      <button type="button" class="btn btn-ghost btn-icon btn-sm" id="tb-qr-sync" title="Pair phone remote" aria-label="Pair phone remote">
+      <button type="button" class="btn btn-ghost btn-icon btn-sm" id="tb-qr-sync" title="Paired devices &amp; automatic sync" aria-label="Paired devices and automatic sync" style="position:relative;">
         ${icon('phone', 15)}
+        <span class="topbar-sync-dot" id="topbar-sync-dot"${hasPeers ? '' : ' hidden'}></span>
       </button>
 
       <span class="preview-badge" title="${inTauri ? 'Saved locally' : 'Browser preview mode'}">
-        <span class="dot" style="background:${inTauri ? 'var(--mint)' : 'var(--amber-warn)'};"></span>
-        <span>${escapeHtml(inTauri ? state.savedLabel : 'Preview')}</span>
+        <span class="dot" id="topbar-saved-dot" style="background:${inTauri ? 'var(--mint)' : 'var(--amber-warn)'};"></span>
+        <span id="topbar-saved-text">${escapeHtml(inTauri ? state.savedLabel : 'Preview')}</span>
       </span>
 
       <span class="badge badge-neutral mono ys-hide-mobile topbar-version">v${escapeHtml(state.appVersion)}</span>
@@ -266,10 +287,9 @@ function renderTopbar(): void {
 }
 
 function renderBottomNav(): void {
-  const items: Array<{ id: ViewId; label: string; ic: 'board' | 'truck' | 'sync' | 'rules' }> = [
+  const items: Array<{ id: ViewId; label: string; ic: 'board' | 'truck' | 'rules' }> = [
     { id: 'board', label: 'Board', ic: 'board' },
     { id: 'fleet', label: 'Fleet', ic: 'truck' },
-    { id: 'sync', label: 'Sync', ic: 'sync' },
     { id: 'rules', label: 'Rules', ic: 'rules' },
   ];
 
@@ -350,16 +370,13 @@ function render(): void {
 
   switch (state.view) {
     case 'board':
-      renderBoardView(viewRootEl, fx);
+      renderBoardView(viewRootEl, fxNoop as never);
       break;
     case 'fleet':
       renderFleetView(viewRootEl);
       break;
     case 'rules':
       renderRulesView(viewRootEl);
-      break;
-    case 'sync':
-      renderSyncView(viewRootEl);
       break;
   }
 }
@@ -370,6 +387,7 @@ subscribe(() => {
 });
 
 // Custom cross-module events
+window.addEventListener('ys:status', () => updateTopbarStatusInPlace());
 window.addEventListener('ys:toasts', () => renderToasts());
 window.addEventListener('ys:copy-fallback', (e) => {
   const d = (e as CustomEvent<{ title: string; text: string; reason: string }>).detail;
@@ -436,6 +454,7 @@ render();
 void loadBoard(state.date);
 
 if (isTauriRuntime()) {
+  void doLoadSyncStatus();
   void (async () => {
     const { listen } = await import('@tauri-apps/api/event');
     await listen('yardshift:peers-changed', () => {
@@ -445,7 +464,6 @@ if (isTauriRuntime()) {
     });
     await listen('yardshift:data-changed', () => {
       void loadBoard(state.date);
-      showToast('Synced from paired device', 'accent');
     });
   })().catch(() => {});
 }

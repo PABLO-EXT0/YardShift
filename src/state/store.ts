@@ -620,7 +620,7 @@ export const state: AppState = {
   updateInfo: null,
   updateBusy: false,
   lastIssuesSummary: [],
-  appVersion: '0.1.9',
+  appVersion: '0.1.10',
 };
 
 export function subscribe(listener: () => void): () => void {
@@ -654,6 +654,10 @@ export function toggleReduceMotion(explicit?: boolean): void {
   syncReducedMotionClass();
   onMotionPrefChange?.(state.reduceMotion);
   notify();
+}
+
+export function emitStatus(): void {
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('ys:status'));
 }
 
 function emitToasts(): void {
@@ -704,7 +708,8 @@ function triggerRowFlash(indices: number[]): void {
     const timer = window.setTimeout(() => {
       state.swapFlashRows.delete(idx);
       flashTimers.delete(idx);
-      notify();
+      const rowEl = document.querySelector(`.board-row[data-row-index="${idx}"]`);
+      rowEl?.classList.remove('is-swap-flash');
     }, 660);
     flashTimers.set(idx, timer);
   }
@@ -724,6 +729,7 @@ function applyMutation(res: MutationResult, date = state.date, flashRows?: numbe
     preview_mode: !isTauriRuntime(),
   };
   state.savedLabel = 'Saved';
+  emitStatus();
   if (flashRows && flashRows.length > 0) {
     triggerRowFlash(flashRows);
   }
@@ -734,18 +740,19 @@ async function runAction<T>(fn: () => Promise<T>, label?: string): Promise<T | n
   state.busy = true;
   if (label) state.savedLabel = label;
   state.error = null;
-  notify();
+  emitStatus();
   try {
     return await fn();
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     state.error = msg;
     state.savedLabel = 'Attention';
+    emitStatus();
     showToast(msg, 'danger', { durationMs: 4500 });
     return null;
   } finally {
     state.busy = false;
-    notify();
+    emitStatus();
   }
 }
 
@@ -753,9 +760,7 @@ export function setView(view: ViewId): void {
   if (state.view === view) return;
   state.view = view;
   notify();
-  if (view === 'sync') {
-    void doLoadSyncStatus();
-  } else if (view === 'rules') {
+  if (view === 'rules') {
     void doLoadBackups();
   }
 }
@@ -1165,9 +1170,29 @@ export async function doBulkStatus(input: BulkSetTruckStatusInput): Promise<bool
   return true;
 }
 
-export async function doUpdateSettings(settings: DispatchSettings): Promise<boolean> {
+export async function doUpdateSettings(
+  settings: DispatchSettings,
+  opts?: { silent?: boolean }
+): Promise<boolean> {
   const res = await runAction(() => updateSettings({ settings, date: state.date }), 'Saving...');
   if (!res) return false;
+  if (opts?.silent) {
+    const dayRows = res.data.days[state.date]?.rows ?? [];
+    const assignedSet = new Set(dayRows.map((r) => r.truck.trim().toUpperCase()).filter(Boolean));
+    state.snapshot = {
+      date: state.date,
+      data: res.data,
+      rows: dayRows,
+      issues: res.issues,
+      spares: res.spares.filter((id) => !assignedSet.has(id.trim().toUpperCase())),
+      spare_sleepers: res.spare_sleepers,
+      can_undo: res.can_undo,
+      preview_mode: !isTauriRuntime(),
+    };
+    state.savedLabel = 'Saved';
+    emitStatus();
+    return true;
+  }
   applyMutation(res, state.date);
   showToast('Dispatch rules saved', 'accent');
   return true;

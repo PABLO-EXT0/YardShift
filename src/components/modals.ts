@@ -10,14 +10,17 @@ import {
   doCreatePairingOffer,
   doDeleteRow,
   doImportIssues,
+  doLoadSyncStatus,
   doPairDevice,
   doPasteSheet,
   doReorderRow,
   doSetRowsAlertMuted,
   doSwapOrReplace,
+  doUnpairDevice,
   doUpdateRow,
   doUpsertTruck,
   escapeHtml,
+  formatRelativeTime,
   getCalendarWindow,
   matchesPriorityRegex,
   rankEligibleSpares,
@@ -35,6 +38,11 @@ import type {
 } from '../types';
 
 let activeCleanup: (() => void) | null = null;
+const extraCleanups: Array<() => void> = [];
+
+function registerOverlayCleanup(fn: () => void): void {
+  extraCleanups.push(fn);
+}
 
 function getOverlayRoot(): HTMLElement {
   let root = document.getElementById('overlay-root');
@@ -47,6 +55,14 @@ function getOverlayRoot(): HTMLElement {
 }
 
 export function closeOverlay(): void {
+  while (extraCleanups.length > 0) {
+    const fn = extraCleanups.pop()!;
+    try {
+      fn();
+    } catch {
+      // ignore cleanup errors
+    }
+  }
   if (activeCleanup) {
     const fn = activeCleanup;
     activeCleanup = null;
@@ -215,7 +231,7 @@ export function openRowComposerModal(options: RowComposerOptions): void {
 
   const html = `
     <div class="modal-backdrop" data-close-backdrop>
-      <div class="modal au-spot" role="dialog" aria-modal="true" aria-labelledby="row-modal-title">
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="row-modal-title">
         ${modalHeaderHtml({
           id: 'row-modal-title',
           title: isEdit ? 'Edit assignment row' : 'Add assignment row',
@@ -401,7 +417,7 @@ export function openPasteSheetModal(initialMode: PasteMode = 'table'): void {
   let mode: PasteMode = initialMode;
   const html = `
     <div class="modal-backdrop" data-close-backdrop>
-      <div class="modal au-spot" role="dialog" aria-modal="true" aria-labelledby="paste-modal-title">
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="paste-modal-title">
         ${modalHeaderHtml({
           id: 'paste-modal-title',
           title: 'Paste schedule sheet',
@@ -542,7 +558,7 @@ function showReactivationStep(
       const cab = r.is_sleeper ? 'Sleeper' : 'Day cab';
       const note = r.previous_note ? escapeHtml(r.previous_note) : 'No previous note';
       return `
-        <div class="reactivation-card au-spot" data-unit-card="${escapeHtml(r.id)}">
+        <div class="reactivation-card" data-unit-card="${escapeHtml(r.id)}">
           <div class="reactivation-info">
             <div class="reactivation-top">
               <span class="mono reactivation-unit">${escapeHtml(r.id)}</span>
@@ -675,7 +691,7 @@ function showReactivationStep(
 export function openImportIssuesModal(initialText = ''): void {
   const html = `
     <div class="modal-backdrop" data-close-backdrop>
-      <div class="modal au-spot" role="dialog" aria-modal="true" aria-labelledby="issues-modal-title">
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="issues-modal-title">
         ${modalHeaderHtml({
           id: 'issues-modal-title',
           title: 'Import issue report',
@@ -794,7 +810,7 @@ export function openTruckModal(existing?: Truck): void {
 
   const html = `
     <div class="modal-backdrop" data-close-backdrop>
-      <div class="modal au-spot" role="dialog" aria-modal="true" aria-labelledby="truck-modal-title">
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="truck-modal-title">
         ${modalHeaderHtml({
           id: 'truck-modal-title',
           title: isEdit ? `Edit <span class="mono">${escapeHtml(t.id)}</span>` : 'Add truck',
@@ -902,7 +918,7 @@ export function openTruckModal(existing?: Truck): void {
 export function openBulkPasteTrucksModal(): void {
   const html = `
     <div class="modal-backdrop" data-close-backdrop>
-      <div class="modal au-spot" role="dialog" aria-modal="true" aria-labelledby="bulk-trucks-title">
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="bulk-trucks-title">
         ${modalHeaderHtml({
           id: 'bulk-trucks-title',
           title: 'Paste fleet trucks',
@@ -983,7 +999,7 @@ export function openConfirmExceptionModal(options: {
 }): void {
   const html = `
     <div class="modal-backdrop" data-close-backdrop>
-      <div class="modal au-spot" style="max-width:440px;" role="dialog" aria-modal="true" aria-labelledby="exc-modal-title">
+      <div class="modal" style="max-width:440px;" role="dialog" aria-modal="true" aria-labelledby="exc-modal-title">
         ${modalHeaderHtml({
           id: 'exc-modal-title',
           title: escapeHtml(options.title ?? 'Confirm dispatch exception'),
@@ -1030,7 +1046,7 @@ export function openCalendarPopover(anchor: HTMLElement): void {
 
   const html = `
     <div style="position:fixed;inset:0;z-index:390;" data-close-cal></div>
-    <div class="menu-popover au-spot" style="top:${top}px;left:${left}px;width:280px;padding:12px;" role="dialog" aria-label="Choose schedule date">
+    <div class="menu-popover" style="top:${top}px;left:${left}px;width:280px;padding:12px;" role="dialog" aria-label="Choose schedule date">
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
         <button type="button" class="btn btn-ghost btn-icon btn-sm" data-shift="-7" aria-label="Previous week">${icon('chevronLeft', 14)}</button>
         <span style="font-size:13px;font-weight:600;">14-day picker</span>
@@ -1096,7 +1112,7 @@ export function openQuickReplaceMenu(x: number, y: number, rowIndex: number): vo
 
   const html = `
     <div style="position:fixed;inset:0;z-index:390;" data-close-menu></div>
-    <div class="menu-popover au-spot" style="top:${top}px;left:${left}px;width:${menuW}px;" role="menu">
+    <div class="menu-popover" style="top:${top}px;left:${left}px;width:${menuW}px;" role="menu">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px 6px;border-bottom:1px solid rgba(125,211,252,0.1);margin-bottom:4px;">
         <span style="font-size:11.5px;font-weight:700;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(row.name || `Row ${rowIndex + 1}`)}</span>
         ${row.truck ? `<span class="mono" style="font-size:10.5px;font-weight:600;color:var(--accent);flex-shrink:0;">${escapeHtml(row.truck)}</span>` : `<span style="font-size:10.5px;color:var(--text-muted);flex-shrink:0;">Unassigned</span>`}
@@ -1207,71 +1223,252 @@ export function openQuickReplaceMenu(x: number, y: number, rowIndex: number): vo
   });
 }
 
-// ── 9. Quick QR Sync Modal ───────────────────────────────────────────────────
+// ── 9. Paired Devices & Auto-Sync Modal ──────────────────────────────────────
 
 export function openQrSyncModal(): void {
   const html = `
     <div class="modal-backdrop" data-close-backdrop>
-      <div class="modal au-spot" style="max-width:460px;" role="dialog" aria-modal="true" aria-labelledby="qr-modal-title">
+      <div class="modal" style="max-width:480px;" role="dialog" aria-modal="true" aria-labelledby="qr-modal-title">
         ${modalHeaderHtml({
           id: 'qr-modal-title',
-          title: 'Pair phone remote',
-          subtitle: 'Connect a second device over encrypted local sync.',
+          title: 'Paired devices &amp; auto-sync',
+          subtitle: 'Automatic sync active — edits sync automatically between paired devices.',
           iconName: 'wifi',
+          tone: 'mint',
         })}
-        <div class="modal-body" id="qr-modal-body">
-          <p class="field-hint" style="margin:0;">Generating pairing code...</p>
+        <div class="modal-body" id="qr-modal-body" style="gap:14px;">
+          <div class="sync-status-summary" style="display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:var(--r-control);background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.22);font-size:12.5px;color:var(--text-primary);">
+            <span class="dot" style="background:var(--mint);width:8px;height:8px;border-radius:999px;flex-shrink:0;"></span>
+            <span>Automatic sync active — edits sync automatically between paired devices</span>
+          </div>
+
+          <div>
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+              <span class="field-label" style="margin:0;">Paired devices</span>
+              <span class="badge badge-neutral badge-xs tabular" id="qr-peer-count">0</span>
+            </div>
+            <div id="qr-peers-list" style="display:flex;flex-direction:column;gap:8px;"></div>
+          </div>
+
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-primary btn-sm" id="btn-qr-show-code">
+              ${icon('wifi', 14)} Show QR code
+            </button>
+            <button type="button" class="btn btn-sm" id="btn-qr-scan-camera">
+              ${icon('search', 14)} Scan QR camera
+            </button>
+            <label class="btn btn-sm" style="cursor:pointer;">
+              ${icon('upload', 14)} Choose QR image
+              <input type="file" accept="image/*" id="qr-modal-file" class="sr-only" />
+            </label>
+          </div>
+
+          <div id="qr-action-panel" hidden></div>
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-ghost" data-close-modal>Close</button>
-          <button type="button" class="btn btn-primary" id="btn-qr-open-full">Open Sync view</button>
         </div>
       </div>
     </div>
   `;
 
   mountOverlay(html, (root) => {
+    let mediaStream: MediaStream | null = null;
+    let scanRaf: number | null = null;
+    let pollTimer: number | null = null;
+    let scanning = false;
+
+    const stopCamera = (): void => {
+      scanning = false;
+      if (scanRaf !== null) {
+        cancelAnimationFrame(scanRaf);
+        scanRaf = null;
+      }
+      if (mediaStream) {
+        mediaStream.getTracks().forEach((t) => t.stop());
+        mediaStream = null;
+      }
+    };
+
+    const stopPolling = (): void => {
+      if (pollTimer !== null) {
+        window.clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    };
+
+    const onPeerPaired = (): void => {
+      void doLoadSyncStatus().then(() => {
+        renderPeersList();
+        const panel = root.querySelector('#qr-action-panel') as HTMLElement | null;
+        if (panel && !panel.hidden) {
+          panel.innerHTML = `<p class="field-hint" style="margin:0;color:var(--mint);text-align:center;">Device paired! Automatic sync is now active.</p>`;
+        }
+        stopPolling();
+        stopCamera();
+      });
+    };
+
+    window.addEventListener('ys:peer-paired', onPeerPaired);
+
+    registerOverlayCleanup(() => {
+      stopCamera();
+      stopPolling();
+      window.removeEventListener('ys:peer-paired', onPeerPaired);
+    });
+
     root.querySelector('[data-close-backdrop]')?.addEventListener('click', (e) => {
       if (e.target === e.currentTarget) closeOverlay();
     });
     root.querySelectorAll('[data-close-modal]').forEach((btn) =>
       btn.addEventListener('click', () => closeOverlay())
     );
-    root.querySelector('#btn-qr-open-full')?.addEventListener('click', () => {
-      closeOverlay();
-      window.dispatchEvent(new CustomEvent('ys:navigate', { detail: 'sync' }));
+
+    const peersListEl = root.querySelector('#qr-peers-list') as HTMLElement;
+    const peerCountEl = root.querySelector('#qr-peer-count') as HTMLElement;
+    const actionPanel = root.querySelector('#qr-action-panel') as HTMLElement;
+
+    const renderPeersList = (): void => {
+      const peers = state.syncStatus?.peers ?? [];
+      peerCountEl.textContent = String(peers.length);
+      if (peers.length === 0) {
+        peersListEl.innerHTML = `<p class="field-hint" style="margin:0;padding:12px;text-align:center;border-radius:var(--r-control);border:1px dashed rgba(148,163,184,0.2);">No paired devices yet. Show a QR code or scan another device to pair.</p>`;
+        return;
+      }
+      peersListEl.innerHTML = peers
+        .map(
+          (peer) => `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:var(--r-control);background:rgba(10,16,25,0.58);border:1px solid rgba(125,211,252,0.12);">
+          <div style="min-width:0;">
+            <div style="font-size:13px;font-weight:600;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(peer.name || peer.device_id)}</div>
+            <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">Last synced ${escapeHtml(formatRelativeTime(peer.last_synced_at))}</div>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm" data-unpair-peer="${escapeHtml(peer.device_id)}">Remove</button>
+        </div>`
+        )
+        .join('');
+    };
+
+    peersListEl.addEventListener('click', async (e) => {
+      const btn = (e.target as HTMLElement).closest('[data-unpair-peer]') as HTMLElement | null;
+      if (!btn) return;
+      const id = btn.dataset.unpairPeer!;
+      await doUnpairDevice(id);
+      renderPeersList();
     });
 
-    const body = root.querySelector('#qr-modal-body') as HTMLElement;
-    void (async () => {
+    root.querySelector('#btn-qr-show-code')?.addEventListener('click', async () => {
+      stopCamera();
+      stopPolling();
+      actionPanel.hidden = false;
+      actionPanel.innerHTML = `<p class="field-hint" style="margin:0;text-align:center;">Generating pairing code...</p>`;
       const offer = await doCreatePairingOffer();
       if (!offer) {
-        body.innerHTML = `<p class="field-hint" style="margin:0;color:var(--danger);">Could not generate pairing offer.</p>`;
+        actionPanel.innerHTML = `<p class="field-hint" style="margin:0;color:var(--danger);text-align:center;">Could not generate pairing offer.</p>`;
         return;
       }
       const payload = encodeCompactPairingOffer(offer);
-      body.innerHTML = `
-        <div style="display:flex;flex-direction:column;align-items:center;gap:12px;text-align:center;">
+      actionPanel.innerHTML = `
+        <div style="display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center;padding:8px 0;">
           <div class="qr-box">${renderQrSvg(payload)}</div>
           <p class="field-hint" style="margin:0;">Scan this QR code from YardShift on your other device.</p>
-          <label class="btn btn-sm" style="cursor:pointer;">
-            ${icon('upload', 14)} Scan QR image
-            <input type="file" accept="image/*" id="qr-modal-file" class="sr-only" />
-          </label>
+          <p class="field-hint mono" style="margin:0;font-size:11px;">Confirm code: <strong>${escapeHtml(offer.confirm_code_6digit)}</strong></p>
         </div>
       `;
-      body.querySelector('#qr-modal-file')?.addEventListener('change', async (e) => {
-        const file = (e.target as HTMLInputElement).files?.[0];
-        if (!file) return;
-        const decoded = await decodeQrFromImageFile(file);
-        if (!decoded) {
-          showToast('No QR code found in image', 'danger');
+      const prevCount = state.syncStatus?.peers.length ?? 0;
+      pollTimer = window.setInterval(async () => {
+        await doLoadSyncStatus();
+        renderPeersList();
+        if ((state.syncStatus?.peers.length ?? 0) > prevCount) {
+          stopPolling();
+        }
+      }, 2500);
+    });
+
+    root.querySelector('#btn-qr-scan-camera')?.addEventListener('click', async () => {
+      stopCamera();
+      stopPolling();
+      actionPanel.hidden = false;
+      if (!navigator.mediaDevices?.getUserMedia) {
+        actionPanel.innerHTML = `<p class="field-hint" style="margin:0;color:var(--danger);text-align:center;">Camera access is unavailable on this device. Use "Choose QR image" instead.</p>`;
+        return;
+      }
+      actionPanel.innerHTML = `
+        <div style="display:flex;flex-direction:column;align-items:center;gap:8px;">
+          <video id="qr-camera-video" autoplay playsinline muted style="width:100%;max-height:240px;border-radius:10px;background:#000;object-fit:cover;"></video>
+          <p class="field-hint" style="margin:0;">Point camera at the QR code on the other device.</p>
+        </div>
+      `;
+      try {
+        mediaStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'environment' },
+        });
+        const video = actionPanel.querySelector('#qr-camera-video') as HTMLVideoElement | null;
+        if (!video) {
+          stopCamera();
           return;
         }
-        const ok = await doPairDevice(decoded);
-        if (ok) closeOverlay();
-      });
-    })();
+        video.srcObject = mediaStream;
+        await video.play();
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        scanning = true;
+
+        const tick = (): void => {
+          if (!scanning || !video || !ctx) return;
+          if (video.readyState === video.HAVE_ENOUGH_DATA && video.videoWidth > 0) {
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+            const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+            const decoded = jsQR(imgData.data, imgData.width, imgData.height, {
+              inversionAttempts: 'attemptBoth',
+            });
+            if (decoded?.data) {
+              stopCamera();
+              void (async () => {
+                const ok = await doPairDevice(decoded.data);
+                if (ok) {
+                  await doLoadSyncStatus();
+                  renderPeersList();
+                  actionPanel.innerHTML = `<p class="field-hint" style="margin:0;color:var(--mint);text-align:center;">Device paired! Automatic sync is now active.</p>`;
+                } else {
+                  actionPanel.innerHTML = `<p class="field-hint" style="margin:0;color:var(--danger);text-align:center;">Pairing failed. Try scanning again.</p>`;
+                }
+              })();
+              return;
+            }
+          }
+          scanRaf = requestAnimationFrame(tick);
+        };
+        scanRaf = requestAnimationFrame(tick);
+      } catch (err) {
+        stopCamera();
+        const msg = err instanceof Error ? err.message : 'Camera permission denied';
+        actionPanel.innerHTML = `<p class="field-hint" style="margin:0;color:var(--danger);text-align:center;">${escapeHtml(msg)}</p>`;
+      }
+    });
+
+    root.querySelector('#qr-modal-file')?.addEventListener('change', async (e) => {
+      const file = (e.target as HTMLInputElement).files?.[0];
+      if (!file) return;
+      const decoded = await decodeQrFromImageFile(file);
+      if (!decoded) {
+        showToast('No QR code found in image', 'danger');
+        return;
+      }
+      const ok = await doPairDevice(decoded);
+      if (ok) {
+        await doLoadSyncStatus();
+        renderPeersList();
+        actionPanel.hidden = false;
+        actionPanel.innerHTML = `<p class="field-hint" style="margin:0;color:var(--mint);text-align:center;">Device paired! Automatic sync is now active.</p>`;
+      }
+    });
+
+    // Initial render + refresh peer list
+    renderPeersList();
+    void doLoadSyncStatus().then(() => renderPeersList());
   });
 }
 
@@ -1280,7 +1477,7 @@ export function openQrSyncModal(): void {
 export function openCopyFallbackModal(title: string, text: string, reason: string): void {
   const html = `
     <div class="modal-backdrop" data-close-backdrop>
-      <div class="modal modal-card au-spot" style="max-width:480px;" role="dialog" aria-modal="true" aria-labelledby="copy-fb-title">
+      <div class="modal modal-card" style="max-width:480px;" role="dialog" aria-modal="true" aria-labelledby="copy-fb-title">
         ${modalHeaderHtml({
           id: 'copy-fb-title',
           title: escapeHtml(title),
@@ -1385,7 +1582,7 @@ export function openForceAssignAssetModal(rowIndex: number): void {
 
     return `
       <div
-        class="asset-picker-item au-spot${section === 'unavailable' ? ' is-unavailable' : ''}${section === 'assigned' ? ' is-assigned' : ''}${isCurrent ? ' is-current' : ''}"
+        class="asset-picker-item${section === 'unavailable' ? ' is-unavailable' : ''}${section === 'assigned' ? ' is-assigned' : ''}${isCurrent ? ' is-current' : ''}"
         data-asset-card="${escapeHtml(truck.id)}"
         data-asset-force="${requiresForce ? '1' : '0'}"
         role="button"
@@ -1498,7 +1695,7 @@ export function openForceAssignAssetModal(rowIndex: number): void {
 
   const html = `
     <div class="modal-backdrop" data-close-backdrop>
-      <div class="modal modal-wide au-spot" role="dialog" aria-modal="true" aria-labelledby="force-assign-title">
+      <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="force-assign-title">
         ${modalHeaderHtml({
           id: 'force-assign-title',
           title: `Assign truck — ${escapeHtml(modalTitleDriver)}`,
@@ -1651,7 +1848,7 @@ export function openForceAssignAssetModal(rowIndex: number): void {
       setHeaderTone(pillClass === 'badge-danger' ? 'danger' : 'amber');
       bodyEl.style.gap = '16px';
       bodyEl.innerHTML = `
-        <div class="force-override-card au-spot">
+        <div class="force-override-card">
           <div class="force-override-banner">
             <span class="badge ${pillClass}" style="display:inline-flex;align-items:center;gap:6px;padding:4px 10px;font-size:12px;">
               ${icon('alert', 13)}

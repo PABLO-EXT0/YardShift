@@ -1,5 +1,5 @@
 // Configurable Dispatch Rules, Preferences, Backups, Legacy Import & Updater view.
-// Horizon Cockpit Soft 3D Studio + sticky Live Board Reaction preview.
+// Persistent shell with instant auto-save and sticky Live Board Reaction preview on Alerts tab.
 
 import { ALERT_COLOR_TOKENS, DEFAULT_ALERT_ORDER, getAlertColor } from '../api';
 import { icon } from '../icons';
@@ -209,6 +209,11 @@ const DEMO_PREVIEW_ROWS: LivePreviewRow[] = [
   },
 ];
 
+let autoSaveTimer: number | null = null;
+let lastShellSettingsRev = -1;
+let lastSystemBackupsSig = '';
+let lastSystemUpdateSig = '';
+
 function canonicalAlertCode(code: string): string {
   const lower = code.trim().toLowerCase();
   if (lower === 'duplicate_outside_window' || lower === 'duplicate_time_unknown') {
@@ -257,15 +262,142 @@ function switchHtml(opts: {
   return `<label class="switch-control"><input type="checkbox" class="switch-input"${idAttr}${nameAttr}${ariaAttr}${dataPart}${checkedAttr} /><span class="switch-track"></span></label>`;
 }
 
-export function renderRulesView(container: HTMLElement): void {
-  const snap = state.snapshot;
-  if (!snap) {
-    container.innerHTML = `<div class="panel au-spot"><div class="empty-state"><p class="empty-desc">Loading rules...</p></div></div>`;
-    return;
-  }
+function alertRowsHtml(s: DispatchSettings): string {
+  const hiddenSet = new Set((s.hidden_issue_codes ?? []).map((c) => c.trim().toLowerCase()));
+  const orderedAlerts = mergeAlertOrder(s.alert_severity_order);
+  return orderedAlerts
+    .map((code, idx) => {
+      const meta = ALERT_DEFS[code];
+      const isHidden = hiddenSet.has(code);
+      const color = getAlertColor(code, meta.defaultSeverity, s);
+      return `
+  <div class="alert-config-row${isHidden ? ' is-hidden' : ''}" data-alert-row="${escapeHtml(code)}" data-selected-color="${color}">
+    <div class="alert-config-main">
+      <span class="alert-rank-badge tabular" data-alert-rank>#${idx + 1}</span>
+      <span class="alert-move-btns">
+        <button type="button" class="alert-move-btn" data-alert-move="up" aria-label="Move ${escapeHtml(meta.label)} up" title="Move up"${idx === 0 ? ' disabled' : ''}>${icon('arrowUp', 11)}</button>
+        <button type="button" class="alert-move-btn" data-alert-move="down" aria-label="Move ${escapeHtml(meta.label)} down" title="Move down"${idx === orderedAlerts.length - 1 ? ' disabled' : ''}>${icon('arrowDown', 11)}</button>
+      </span>
+      ${switchHtml({
+        checked: !isHidden,
+        ariaLabel: `Show ${meta.label}`,
+        dataAttrs: `data-alert-code="${escapeHtml(code)}"`,
+      })}
+      <div class="alert-config-info" data-alert-label-toggle>
+        <span class="alert-config-label">${escapeHtml(meta.label)}</span>
+        <span class="alert-config-desc">${escapeHtml(meta.desc)}</span>
+      </div>
+    </div>
+    <div class="alert-config-controls">
+      <span class="badge alert-preview-badge badge-alert-${color}" data-alert-preview>${icon('alert', 11)}<span class="badge-text">${escapeHtml(meta.preview)}</span></span>
+      <div class="alert-swatch-group" role="group" aria-label="Badge color for ${escapeHtml(meta.label)}">
+        ${ALERT_COLOR_TOKENS.map(
+          (token) =>
+            `<button type="button" class="alert-swatch alert-swatch-${token}${token === color ? ' is-selected' : ''}" data-alert-swatch="${token}" title="${COLOR_LABELS[token]}" aria-label="${COLOR_LABELS[token]}" aria-pressed="${token === color ? 'true' : 'false'}">${token === color ? SWATCH_CHECK_SVG : ''}</button>`
+        ).join('')}
+      </div>
+    </div>
+  </div>`;
+    })
+    .join('');
+}
 
-  const s = snap.data.settings;
+function driverRuleCardHtml(r: DriverRule): string {
+  return `
+    <div class="driver-rule-card" data-driver-rule-card>
+      <div class="driver-rule-grid-top">
+        <label class="field">
+          <span class="field-label">Driver name</span>
+          <input class="input" data-rule-name value="${escapeHtml(r.driver_name)}" placeholder="Driver name" />
+        </label>
+        <label class="field">
+          <span class="field-label">Preferred unit</span>
+          <input class="input mono" data-rule-pref value="${escapeHtml(r.preferred_unit ?? '')}" placeholder="Unit ID" />
+        </label>
+        <label class="field">
+          <span class="field-label">Priority</span>
+          <input class="input tabular" type="number" data-rule-rank value="${r.priority_rank}" />
+        </label>
+        <button type="button" class="btn btn-ghost btn-icon btn-sm driver-rule-remove" data-remove-rule aria-label="Remove rule" title="Remove rule">${icon('trash', 14)}</button>
+      </div>
+      <div class="driver-rule-grid-bottom">
+        <label class="field">
+          <span class="field-label">Allowed makes</span>
+          <input class="input" data-rule-makes value="${escapeHtml(r.allowed_makes.join(', '))}" placeholder="Any (e.g. Freightliner, Volvo)" />
+        </label>
+        <label class="field">
+          <span class="field-label">Exclude prefixes</span>
+          <input class="input mono" data-rule-excl value="${escapeHtml(r.exclude_prefixes.join(', '))}" placeholder="e.g. 320, 520" />
+        </label>
+        <div class="driver-rule-toggle">
+          <span class="field-label">Day cab only on primary</span>
+          ${switchHtml({
+            checked: Boolean(r.exclude_sleeper_on_primary),
+            ariaLabel: 'Exclude sleeper on primary',
+            dataAttrs: 'data-rule-nosleep',
+          })}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderBackupsListHtml(): string {
+  if (state.backupsLoading) {
+    return `<p class="field-hint" style="margin:0;">Loading backups...</p>`;
+  }
+  if (state.backups.length === 0) {
+    return `<p class="field-hint" style="margin:0;">No backups recorded yet.</p>`;
+  }
+  return state.backups
+    .map(
+      (name) => `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 12px;border-radius:var(--r-control);background:rgba(10,16,25,0.58);border:1px solid rgba(125,211,252,0.12);">
+        <span class="mono" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(name)}</span>
+        <button type="button" class="btn btn-sm" data-restore-backup="${escapeHtml(name)}">Restore</button>
+      </div>`
+    )
+    .join('');
+}
+
+function renderUpdatesSectionHtml(): string {
   const upd = state.updateInfo;
+  return `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+      <div>
+        <h2 class="card-title">Updates</h2>
+        <p class="card-desc">Current version <span class="mono">${escapeHtml(upd?.current_version ?? state.appVersion)}</span></p>
+      </div>
+      <span class="badge ${upd?.available ? 'badge-amber' : 'badge-neutral'}">
+        ${upd?.available ? `v${escapeHtml(upd.latest_version ?? '')} ready` : 'Up to date'}
+      </span>
+    </div>
+    ${upd?.notes ? `<p style="margin:0;font-size:12px;color:var(--text-secondary);">${escapeHtml(upd.notes)}</p>` : ''}
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button type="button" class="btn btn-sm" id="btn-check-updates"${state.updateBusy ? ' disabled' : ''}>
+        ${icon('refresh', 14)} ${state.updateBusy ? 'Checking...' : 'Check for updates'}
+      </button>
+      ${
+        upd?.available
+          ? `<button type="button" class="btn btn-primary btn-sm" id="btn-install-update"${state.updateBusy ? ' disabled' : ''}>${icon('download', 14)} Install update</button>`
+          : ''
+      }
+    </div>
+  `;
+}
+
+function setAutosavePill(shell: HTMLElement, text: string, tone: 'saved' | 'saving' | 'error' = 'saved'): void {
+  const pill = shell.querySelector('#rules-autosave-pill') as HTMLElement | null;
+  if (!pill) return;
+  pill.textContent = text;
+  pill.classList.remove('is-saving', 'is-error');
+  if (tone === 'saving') pill.classList.add('is-saving');
+  if (tone === 'error') pill.classList.add('is-error');
+}
+
+function mountRulesShell(container: HTMLElement): HTMLElement {
+  const snap = state.snapshot!;
+  const s = snap.data.settings;
   const ntfyPriority = [3, 4, 5].includes(Number(s.ntfy_priority)) ? Number(s.ntfy_priority) : 5;
   const ntfyTimezone = (s.ntfy_timezone ?? '').trim() || 'America/Chicago';
   const hiddenSet = new Set((s.hidden_issue_codes ?? []).map((c) => c.trim().toLowerCase()));
@@ -280,7 +412,7 @@ export function renderRulesView(container: HTMLElement): void {
       label: 'Alerts & Colors',
       countHtml: `<span class="rules-subnav-count tabular" id="rules-tab-count-alerts">${initialVisibleCount}/${orderedAlerts.length}</span>`,
     },
-    { id: 'tours', label: 'Tours & Fleet' },
+    { id: 'tours', label: 'Dispatch Defaults' },
     {
       id: 'drivers',
       label: 'Driver Rules',
@@ -293,396 +425,310 @@ export function renderRulesView(container: HTMLElement): void {
   const isTab = (id: RulesTabId) => activeRulesTab === id;
 
   container.innerHTML = `
-    <div style="display:flex;align-items:flex-end;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:18px;">
-      <div>
-        <h1 style="margin:0;font-size:24px;font-weight:700;letter-spacing:-0.025em;color:var(--text-primary);">Rules &amp; settings</h1>
-        <p style="margin:5px 0 0;font-size:13px;color:var(--text-muted);">
-          Tune alert priority, badge colors, tour rules, and phone notifications.
-        </p>
-      </div>
-    </div>
-
-    <nav class="rules-subnav" id="rules-subnav" role="tablist" aria-label="Settings sections">
-      ${tabs
-        .map(
-          (tab) => `
-        <button
-          type="button"
-          role="tab"
-          class="rules-subnav-pill${isTab(tab.id) ? ' is-active' : ''}"
-          data-rules-tab="${tab.id}"
-          aria-selected="${isTab(tab.id) ? 'true' : 'false'}"
-          aria-controls="rules-pane-${tab.id}"
-        >
-          <span>${escapeHtml(tab.label)}</span>
-          ${tab.countHtml ?? ''}
-        </button>`
-        )
-        .join('')}
-    </nav>
-
-    <div class="rules-studio-layout">
-      <div class="rules-studio-main">
-        <div
-          class="rules-pane${isTab('alerts') ? ' is-active' : ''}"
-          id="rules-pane-alerts"
-          role="tabpanel"
-        >
-          <section class="studio-card card au-spot" id="alert-visibility-card">
-            <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;">
-              <div>
-                <h2 class="card-title">Assignment status alerts</h2>
-                <p class="card-desc">Reorder alert priority (#1 is highest), switch any alert off across the board, and choose its badge color.</p>
-              </div>
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                <button type="button" class="btn btn-sm" id="btn-reset-alert-settings">Reset defaults</button>
-                <button type="button" class="btn btn-primary btn-sm" id="btn-save-alert-visibility">Save alert settings</button>
-              </div>
-            </div>
-            <div class="alert-config-list" id="alert-config-list">
-              ${orderedAlerts
-                .map((code, idx) => {
-                  const meta = ALERT_DEFS[code];
-                  const isHidden = hiddenSet.has(code);
-                  const color = getAlertColor(code, meta.defaultSeverity, s);
-                  return `
-              <div class="alert-config-row au-spot${isHidden ? ' is-hidden' : ''}" data-alert-row="${escapeHtml(code)}" data-selected-color="${color}">
-                <div class="alert-config-main">
-                  <span class="alert-rank-badge tabular" data-alert-rank>#${idx + 1}</span>
-                  <span class="alert-move-btns">
-                    <button type="button" class="alert-move-btn" data-alert-move="up" aria-label="Move ${escapeHtml(meta.label)} up" title="Move up"${idx === 0 ? ' disabled' : ''}>${icon('arrowUp', 11)}</button>
-                    <button type="button" class="alert-move-btn" data-alert-move="down" aria-label="Move ${escapeHtml(meta.label)} down" title="Move down"${idx === orderedAlerts.length - 1 ? ' disabled' : ''}>${icon('arrowDown', 11)}</button>
-                  </span>
-                  ${switchHtml({
-                    checked: !isHidden,
-                    ariaLabel: `Show ${meta.label}`,
-                    dataAttrs: `data-alert-code="${escapeHtml(code)}"`,
-                  })}
-                  <div class="alert-config-info" data-alert-label-toggle>
-                    <span class="alert-config-label">${escapeHtml(meta.label)}</span>
-                    <span class="alert-config-desc">${escapeHtml(meta.desc)}</span>
-                  </div>
-                </div>
-                <div class="alert-config-controls">
-                  <span class="badge alert-preview-badge badge-alert-${color}" data-alert-preview>${icon('alert', 11)}<span class="badge-text">${escapeHtml(meta.preview)}</span></span>
-                  <div class="alert-swatch-group" role="group" aria-label="Badge color for ${escapeHtml(meta.label)}">
-                    ${ALERT_COLOR_TOKENS.map(
-                      (token) =>
-                        `<button type="button" class="alert-swatch alert-swatch-${token}${token === color ? ' is-selected' : ''}" data-alert-swatch="${token}" title="${COLOR_LABELS[token]}" aria-label="${COLOR_LABELS[token]}" aria-pressed="${token === color ? 'true' : 'false'}">${token === color ? SWATCH_CHECK_SVG : ''}</button>`
-                    ).join('')}
-                  </div>
-                </div>
-              </div>`;
-                })
-                .join('')}
-            </div>
-          </section>
+    <div data-rules-shell="1">
+      <div style="display:flex;align-items:flex-end;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:18px;">
+        <div>
+          <h1 style="margin:0;font-size:24px;font-weight:700;letter-spacing:-0.025em;color:var(--text-primary);">Rules &amp; settings</h1>
+          <p style="margin:5px 0 0;font-size:13px;color:var(--text-muted);">
+            Changes save automatically across alerts, dispatch defaults, driver rules, and phone notifications.
+          </p>
         </div>
+        <span class="badge badge-mint rules-autosave-pill" id="rules-autosave-pill" aria-live="polite">Saved</span>
+      </div>
 
-        <form id="rules-form" style="display:contents;">
+      <nav class="rules-subnav" id="rules-subnav" role="tablist" aria-label="Settings sections">
+        ${tabs
+          .map(
+            (tab) => `
+          <button
+            type="button"
+            role="tab"
+            class="rules-subnav-pill${isTab(tab.id) ? ' is-active' : ''}"
+            data-rules-tab="${tab.id}"
+            aria-selected="${isTab(tab.id) ? 'true' : 'false'}"
+            aria-controls="rules-pane-${tab.id}"
+          >
+            <span>${escapeHtml(tab.label)}</span>
+            ${tab.countHtml ?? ''}
+          </button>`
+          )
+          .join('')}
+      </nav>
+
+      <div class="rules-studio-layout${isTab('alerts') ? '' : ' is-single-col'}" id="rules-studio-layout">
+        <div class="rules-studio-main">
           <div
-            class="rules-pane${isTab('tours') ? ' is-active' : ''}"
-            id="rules-pane-tours"
+            class="rules-pane${isTab('alerts') ? ' is-active' : ''}"
+            id="rules-pane-alerts"
             role="tabpanel"
           >
-            <section class="studio-card card au-spot">
+            <section class="studio-card card" id="alert-visibility-card">
+              <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+                <div>
+                  <h2 class="card-title">Assignment status alerts</h2>
+                  <p class="card-desc">Reorder alert priority (#1 is highest), switch any alert off across the board, and choose its badge color.</p>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-sm" id="btn-reset-alert-settings">Reset defaults</button>
+                </div>
+              </div>
+              <div class="alert-config-list" id="alert-config-list">
+                ${alertRowsHtml(s)}
+              </div>
+            </section>
+          </div>
+
+          <form id="rules-form" style="display:contents;">
+            <div
+              class="rules-pane${isTab('tours') ? ' is-active' : ''}"
+              id="rules-pane-tours"
+              role="tabpanel"
+            >
+              <section class="studio-card card">
+                <div>
+                  <h2 class="card-title">Dispatch defaults</h2>
+                  <p class="card-desc">Plain-English defaults for Solo 2 / priority tours and flagged trucks.</p>
+                </div>
+
+                <label class="field">
+                  <span class="field-label">Preferred Solo 2 / Priority Truck Prefix</span>
+                  <input class="input" name="preferred_priority_tag_or_prefix" type="text" placeholder="e.g. FLD" value="${escapeHtml(s.preferred_priority_tag_or_prefix)}" />
+                  <span class="field-hint">Solo 2 / priority tours try trucks starting with this prefix first.</span>
+                </label>
+
+                <label class="field">
+                  <span class="field-label">Truck Issue Flag Label</span>
+                  <input class="input" name="issue_flag_label" type="text" placeholder="e.g. Geotab issues" value="${escapeHtml(s.issue_flag_label)}" />
+                  <span class="field-hint">Label shown on flagged trucks in Fleet and the Spare list.</span>
+                </label>
+
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px 15px;border-radius:var(--r-card);background:rgba(10,16,25,0.58);border:1px solid rgba(125,211,252,0.12);">
+                  <div style="min-width:0;">
+                    <div style="font-size:13px;font-weight:500;">Require Sleeper Cab for Solo 2 / Priority Tours</div>
+                    <div style="font-size:12px;color:var(--text-muted);margin-top:2px;">Warn when a day cab is assigned to a Solo 2 / priority tour.</div>
+                  </div>
+                  ${switchHtml({
+                    name: 'priority_requires_sleeper',
+                    checked: Boolean(s.priority_requires_sleeper),
+                    ariaLabel: 'Require Sleeper Cab for Solo 2 / Priority Tours',
+                  })}
+                </div>
+              </section>
+            </div>
+
+            <div
+              class="rules-pane${isTab('drivers') ? ' is-active' : ''}"
+              id="rules-pane-drivers"
+              role="tabpanel"
+            >
+              <section class="studio-card card">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+                  <div>
+                    <h2 class="card-title">Per-driver preferences</h2>
+                    <p class="card-desc">Limit makes, set a preferred unit, or skip certain unit prefixes for a driver.</p>
+                  </div>
+                  <button type="button" class="btn btn-sm" id="btn-add-driver-rule">${icon('plus', 14)} Add driver rule</button>
+                </div>
+
+                <div class="driver-rule-list" id="driver-rules-list">
+                  ${
+                    s.driver_rules.length === 0
+                      ? `<div class="empty-rule-card" style="color:var(--text-muted);text-align:center;padding:24px;">No custom driver rules configured.</div>`
+                      : s.driver_rules.map((r) => driverRuleCardHtml(r)).join('')
+                  }
+                </div>
+              </section>
+            </div>
+          </form>
+
+          <div
+            class="rules-pane${isTab('ntfy') ? ' is-active' : ''}"
+            id="rules-pane-ntfy"
+            role="tabpanel"
+          >
+            <section class="studio-card card" id="ntfy-card">
               <div>
-                <h2 class="card-title">Tour names &amp; preferences</h2>
-                <p class="card-desc">How your tours are named and which trucks they prefer.</p>
+                <h2 class="card-title">Phone arrival alerts (ntfy)</h2>
+                <p class="card-desc">Get a phone alert when a driver is due to arrive.</p>
               </div>
-
-              <div class="form-grid">
-                <label class="field">
-                  <span class="field-label">Primary tour name</span>
-                  <input class="input" name="primary_tour_label" type="text" value="${escapeHtml(s.primary_tour_label)}" />
-                </label>
-                <label class="field">
-                  <span class="field-label">Priority tour name</span>
-                  <input class="input" name="priority_tour_label" type="text" value="${escapeHtml(s.priority_tour_label)}" />
-                </label>
-              </div>
-
-              <label class="field">
-                <span class="field-label">Preferred truck tag or prefix</span>
-                <input class="input" name="preferred_priority_tag_or_prefix" type="text" placeholder="For example PRI-" value="${escapeHtml(s.preferred_priority_tag_or_prefix)}" />
-                <span class="field-hint">Priority tours try trucks with this tag or starting letters first.</span>
-              </label>
-
-              <label class="field">
-                <span class="field-label">Issue flag label</span>
-                <input class="input" name="issue_flag_label" type="text" placeholder="For example Geotab issues" value="${escapeHtml(s.issue_flag_label)}" />
-                <span class="field-hint">Shown on trucks flagged with a problem.</span>
-              </label>
-
+              ${isAndroid ? `<p class="field-hint">Arrival alerts run from YardShift on your desktop and push to your phone through ntfy.</p>` : ''}
               <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px 15px;border-radius:var(--r-card);background:rgba(10,16,25,0.58);border:1px solid rgba(125,211,252,0.12);">
                 <div style="min-width:0;">
-                  <div style="font-size:13px;font-weight:500;">Priority tours require a sleeper cab</div>
-                  <div style="font-size:12px;color:var(--text-muted);margin-top:2px;">Flags priority rows assigned a day cab.</div>
+                  <div style="font-size:13px;font-weight:500;">Enable arrival alerts on this desktop</div>
+                  <div style="font-size:12px;color:var(--text-muted);margin-top:2px;">Pushes scheduled driver reminders to your ntfy topic.</div>
                 </div>
                 ${switchHtml({
-                  name: 'priority_requires_sleeper',
-                  checked: Boolean(s.priority_requires_sleeper),
-                  ariaLabel: 'Priority tours require a sleeper cab',
+                  id: 'ntfy-enabled',
+                  checked: Boolean(s.ntfy_enabled),
+                  ariaLabel: 'Enable arrival alerts on this desktop',
                 })}
               </div>
-
-              <div style="display:flex;justify-content:flex-end;">
-                <button type="submit" class="btn btn-primary">${icon('check', 15)} Save dispatch rules</button>
+              <div class="form-grid">
+                <label class="field">
+                  <span class="field-label">ntfy topic</span>
+                  <input class="input" id="ntfy-topic" type="text" placeholder="Paste your ntfy topic name" value="${escapeHtml(s.ntfy_topic ?? '')}" />
+                </label>
+                <label class="field">
+                  <span class="field-label">Notify minutes before arrival</span>
+                  <input class="input tabular" id="ntfy-lead" type="number" min="0" max="60" value="${s.ntfy_lead_minutes ?? 0}" />
+                  <span class="field-hint">0 sends right at the driver's requested time, e.g. 16:15. Converted automatically to your local time</span>
+                </label>
+                <label class="field">
+                  <span class="field-label">Schedule timezone</span>
+                  <select class="input" id="ntfy-timezone" name="ntfy_timezone">
+                    <option value="America/Chicago"${ntfyTimezone === 'America/Chicago' ? ' selected' : ''}>Central Time (US — CST/CDT)</option>
+                    <option value="America/New_York"${ntfyTimezone === 'America/New_York' ? ' selected' : ''}>Eastern Time (US — EST/EDT)</option>
+                    <option value="America/Denver"${ntfyTimezone === 'America/Denver' ? ' selected' : ''}>Mountain Time (US — MST/MDT)</option>
+                    <option value="America/Los_Angeles"${ntfyTimezone === 'America/Los_Angeles' ? ' selected' : ''}>Pacific Time (US — PST/PDT)</option>
+                    <option value="local"${ntfyTimezone === 'local' ? ' selected' : ''}>My computer's local time</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span class="field-label">Alert priority</span>
+                  <select class="input" id="ntfy-priority">
+                    <option value="3"${ntfyPriority === 3 ? ' selected' : ''}>Normal</option>
+                    <option value="4"${ntfyPriority === 4 ? ' selected' : ''}>High</option>
+                    <option value="5"${ntfyPriority === 5 ? ' selected' : ''}>Urgent (rings loudly)</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span class="field-label">ntfy server</span>
+                  <input class="input" id="ntfy-server" type="text" value="${escapeHtml(s.ntfy_server_url || 'https://ntfy.sh')}" />
+                </label>
+              </div>
+              <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
+                <button type="button" class="btn" id="btn-ntfy-test">Send test alert</button>
               </div>
             </section>
           </div>
 
           <div
-            class="rules-pane${isTab('drivers') ? ' is-active' : ''}"
-            id="rules-pane-drivers"
+            class="rules-pane${isTab('system') ? ' is-active' : ''}"
+            id="rules-pane-system"
             role="tabpanel"
           >
-            <section class="studio-card card au-spot">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+            <section class="studio-card card">
+              <div>
+                <h2 class="card-title">Motion &amp; accessibility</h2>
+                <p class="card-desc">Turn off decorative movement.</p>
+              </div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px 15px;border-radius:var(--r-card);background:rgba(10,16,25,0.58);border:1px solid rgba(125,211,252,0.12);">
+                <span style="font-size:13px;font-weight:500;">Reduce motion</span>
+                ${switchHtml({
+                  id: 'toggle-reduce-motion',
+                  checked: Boolean(state.reduceMotion),
+                  ariaLabel: 'Reduce motion',
+                })}
+              </div>
+            </section>
+
+            <section class="studio-card card" id="rules-updates-card">
+              ${renderUpdatesSectionHtml()}
+            </section>
+
+            <section class="studio-card card">
+              <div style="display:flex;align-items:center;justify-content:space-between;">
                 <div>
-                  <h2 class="card-title">Per-driver preferences</h2>
-                  <p class="card-desc">Limit makes, set a preferred unit, or skip certain unit prefixes for a driver.</p>
+                  <h2 class="card-title">Backups</h2>
+                  <p class="card-desc">Local snapshots created before sync merges and restores.</p>
                 </div>
-                <button type="button" class="btn btn-sm" id="btn-add-driver-rule">${icon('plus', 14)} Add driver rule</button>
+                <button type="button" class="btn btn-ghost btn-icon btn-sm" id="btn-refresh-backups" aria-label="Refresh backups">${icon('refresh', 14)}</button>
               </div>
-
-              <div class="table-wrap">
-                <table class="data-table" id="driver-rules-table">
-                  <thead>
-                    <tr>
-                      <th>Driver</th>
-                      <th>Allowed makes</th>
-                      <th>Preferred unit</th>
-                      <th>Exclude prefixes</th>
-                      <th>Priority</th>
-                      <th>Day cab only on primary</th>
-                      <th style="width:44px;"></th>
-                    </tr>
-                  </thead>
-                  <tbody id="driver-rules-body">
-                    ${
-                      s.driver_rules.length === 0
-                        ? `<tr class="empty-rule-row"><td colspan="7" style="color:var(--text-muted);text-align:center;padding:20px;">No custom driver rules configured.</td></tr>`
-                        : s.driver_rules.map((r) => driverRuleRowHtml(r)).join('')
-                    }
-                  </tbody>
-                </table>
+              <div id="rules-backups-list" style="display:flex;flex-direction:column;gap:8px;max-height:200px;overflow-y:auto;">
+                ${renderBackupsListHtml()}
               </div>
+            </section>
 
-              <div style="display:flex;justify-content:flex-end;">
-                <button type="submit" class="btn btn-primary">${icon('check', 15)} Save dispatch rules</button>
+            <section class="studio-card card" id="legacy-import-card">
+              <div>
+                <h2 class="card-title">Import v0.5 data</h2>
+                <p class="card-desc">Paste the contents of a v0.5 <span class="mono">fleet.json</span> or choose a file.</p>
+              </div>
+              <textarea class="textarea" id="legacy-json-input" rows="4" placeholder='{"fleet": {}, "days": {}}'></textarea>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <label class="btn btn-sm" style="cursor:pointer;">
+                  ${icon('upload', 14)} Choose file
+                  <input type="file" accept=".json,application/json" id="legacy-json-file" class="sr-only" />
+                </label>
+                <button type="button" class="btn btn-primary btn-sm" id="btn-import-legacy">
+                  ${icon('check', 14)} Import v0.5 data
+                </button>
               </div>
             </section>
           </div>
-        </form>
+        </div>
 
-        <div
-          class="rules-pane${isTab('ntfy') ? ' is-active' : ''}"
-          id="rules-pane-ntfy"
-          role="tabpanel"
-        >
-          <section class="studio-card card au-spot" id="ntfy-card">
-            <div>
-              <h2 class="card-title">Phone arrival alerts (ntfy)</h2>
-              <p class="card-desc">Get a phone alert when a driver is due to arrive.</p>
-            </div>
-            ${isAndroid ? `<p class="field-hint">Arrival alerts run from YardShift on your desktop and push to your phone through ntfy.</p>` : ''}
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px 15px;border-radius:var(--r-card);background:rgba(10,16,25,0.58);border:1px solid rgba(125,211,252,0.12);">
+        <aside class="rules-studio-side" aria-label="Live Board Reaction">
+          <section class="studio-card live-reaction-card" id="rules-live-reaction">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
               <div style="min-width:0;">
-                <div style="font-size:13px;font-weight:500;">Enable arrival alerts on this desktop</div>
-                <div style="font-size:12px;color:var(--text-muted);margin-top:2px;">Pushes scheduled driver reminders to your ntfy topic.</div>
+                <h2 class="card-title" style="display:flex;align-items:center;gap:8px;">
+                  <span class="live-pulse-dot" aria-hidden="true"></span>
+                  <span>Live Board Reaction</span>
+                </h2>
+                <p class="card-desc" style="margin-top:2px;" id="live-reaction-subtitle">
+                  ${snap.rows.length > 0 ? 'Previewing current board live.' : 'Demo preview updating live as you edit.'}
+                </p>
               </div>
-              ${switchHtml({
-                id: 'ntfy-enabled',
-                checked: Boolean(s.ntfy_enabled),
-                ariaLabel: 'Enable arrival alerts on this desktop',
-              })}
             </div>
-            <div class="form-grid">
-              <label class="field">
-                <span class="field-label">ntfy topic</span>
-                <input class="input" id="ntfy-topic" type="text" placeholder="Paste your ntfy topic name" value="${escapeHtml(s.ntfy_topic ?? '')}" />
-              </label>
-              <label class="field">
-                <span class="field-label">Notify minutes before arrival</span>
-                <input class="input tabular" id="ntfy-lead" type="number" min="0" max="60" value="${s.ntfy_lead_minutes ?? 0}" />
-                <span class="field-hint">0 sends right at the driver's requested time, e.g. 16:15. Converted automatically to your local time</span>
-              </label>
-              <label class="field">
-                <span class="field-label">Schedule timezone</span>
-                <select class="input" id="ntfy-timezone" name="ntfy_timezone">
-                  <option value="America/Chicago"${ntfyTimezone === 'America/Chicago' ? ' selected' : ''}>Central Time (US — CST/CDT)</option>
-                  <option value="America/New_York"${ntfyTimezone === 'America/New_York' ? ' selected' : ''}>Eastern Time (US — EST/EDT)</option>
-                  <option value="America/Denver"${ntfyTimezone === 'America/Denver' ? ' selected' : ''}>Mountain Time (US — MST/MDT)</option>
-                  <option value="America/Los_Angeles"${ntfyTimezone === 'America/Los_Angeles' ? ' selected' : ''}>Pacific Time (US — PST/PDT)</option>
-                  <option value="local"${ntfyTimezone === 'local' ? ' selected' : ''}>My computer's local time</option>
-                </select>
-              </label>
-              <label class="field">
-                <span class="field-label">Alert priority</span>
-                <select class="input" id="ntfy-priority">
-                  <option value="3"${ntfyPriority === 3 ? ' selected' : ''}>Normal</option>
-                  <option value="4"${ntfyPriority === 4 ? ' selected' : ''}>High</option>
-                  <option value="5"${ntfyPriority === 5 ? ' selected' : ''}>Urgent (rings loudly)</option>
-                </select>
-              </label>
-              <label class="field">
-                <span class="field-label">ntfy server</span>
-                <input class="input" id="ntfy-server" type="text" value="${escapeHtml(s.ntfy_server_url || 'https://ntfy.sh')}" />
-              </label>
-            </div>
-            <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
-              <button type="button" class="btn" id="btn-ntfy-test">Send test alert</button>
-              <button type="button" class="btn btn-primary" id="btn-ntfy-save">Save alert settings</button>
-            </div>
-          </section>
-        </div>
 
-        <div
-          class="rules-pane${isTab('system') ? ' is-active' : ''}"
-          id="rules-pane-system"
-          role="tabpanel"
-        >
-          <section class="studio-card card au-spot">
+            <div class="live-stat-row" id="live-stat-row">
+              <div class="live-stat-pill">
+                <span class="live-stat-label">Ready</span>
+                <span class="live-stat-value tabular" id="live-stat-ready">0</span>
+              </div>
+              <div class="live-stat-pill">
+                <span class="live-stat-label">Needs attention</span>
+                <span class="live-stat-value tabular" id="live-stat-attention">0</span>
+              </div>
+              <div class="live-stat-pill">
+                <span class="live-stat-label">Visible alerts</span>
+                <span class="live-stat-value tabular" id="live-stat-visible">${initialVisibleCount}/${orderedAlerts.length}</span>
+              </div>
+            </div>
+
             <div>
-              <h2 class="card-title">Motion &amp; accessibility</h2>
-              <p class="card-desc">Turn off decorative movement.</p>
-            </div>
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px 15px;border-radius:var(--r-card);background:rgba(10,16,25,0.58);border:1px solid rgba(125,211,252,0.12);">
-              <span style="font-size:13px;font-weight:500;">Reduce motion</span>
-              ${switchHtml({
-                id: 'toggle-reduce-motion',
-                checked: Boolean(state.reduceMotion),
-                ariaLabel: 'Reduce motion',
-              })}
-            </div>
-          </section>
-
-          <section class="studio-card card au-spot">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-              <div>
-                <h2 class="card-title">Updates</h2>
-                <p class="card-desc">Current version <span class="mono">${escapeHtml(upd?.current_version ?? state.appVersion)}</span></p>
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+                <span id="live-preview-rows-heading" style="font-size:11px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;color:var(--text-muted);">
+                  ${snap.rows.length > 0 ? 'Board rows' : 'Sample rows'}
+                </span>
+                <span style="font-size:11px;color:var(--text-muted);">Live order &amp; color</span>
               </div>
-              <span class="badge ${upd?.available ? 'badge-amber' : 'badge-neutral'}">
-                ${upd?.available ? `v${escapeHtml(upd.latest_version ?? '')} ready` : 'Up to date'}
-              </span>
+              <div class="live-preview-rows" id="live-preview-rows"></div>
             </div>
-            ${upd?.notes ? `<p style="margin:0;font-size:12px;color:var(--text-secondary);">${escapeHtml(upd.notes)}</p>` : ''}
-            <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button type="button" class="btn btn-sm" id="btn-check-updates"${state.updateBusy ? ' disabled' : ''}>
-                ${icon('refresh', 14)} ${state.updateBusy ? 'Checking...' : 'Check for updates'}
-              </button>
-              ${
-                upd?.available
-                  ? `<button type="button" class="btn btn-primary btn-sm" id="btn-install-update"${state.updateBusy ? ' disabled' : ''}>${icon('download', 14)} Install update</button>`
-                  : ''
-              }
-            </div>
-          </section>
 
-          <section class="studio-card card au-spot">
-            <div style="display:flex;align-items:center;justify-content:space-between;">
-              <div>
-                <h2 class="card-title">Backups</h2>
-                <p class="card-desc">Local snapshots created before sync merges and restores.</p>
-              </div>
-              <button type="button" class="btn btn-ghost btn-icon btn-sm" id="btn-refresh-backups" aria-label="Refresh backups">${icon('refresh', 14)}</button>
-            </div>
-            <div style="display:flex;flex-direction:column;gap:8px;max-height:200px;overflow-y:auto;">
-              ${
-                state.backupsLoading
-                  ? `<p class="field-hint" style="margin:0;">Loading backups...</p>`
-                  : state.backups.length === 0
-                    ? `<p class="field-hint" style="margin:0;">No backups recorded yet.</p>`
-                    : state.backups
-                        .map(
-                          (name) => `
-                      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 12px;border-radius:var(--r-control);background:rgba(10,16,25,0.58);border:1px solid rgba(125,211,252,0.12);">
-                        <span class="mono" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(name)}</span>
-                        <button type="button" class="btn btn-sm" data-restore-backup="${escapeHtml(name)}">Restore</button>
-                      </div>`
-                        )
-                        .join('')
-              }
-            </div>
-          </section>
-
-          <section class="studio-card card au-spot" id="legacy-import-card">
-            <div>
-              <h2 class="card-title">Import v0.5 data</h2>
-              <p class="card-desc">Paste the contents of a v0.5 <span class="mono">fleet.json</span> or choose a file.</p>
-            </div>
-            <textarea class="textarea" id="legacy-json-input" rows="4" placeholder='{"fleet": {}, "days": {}}'></textarea>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <label class="btn btn-sm" style="cursor:pointer;">
-                ${icon('upload', 14)} Choose file
-                <input type="file" accept=".json,application/json" id="legacy-json-file" class="sr-only" />
-              </label>
-              <button type="button" class="btn btn-primary btn-sm" id="btn-import-legacy">
-                ${icon('check', 14)} Import v0.5 data
-              </button>
-            </div>
-          </section>
-        </div>
-      </div>
-
-      <aside class="rules-studio-side" aria-label="Live Board Reaction">
-        <section class="studio-card live-reaction-card au-spot" id="rules-live-reaction">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
             <div style="min-width:0;">
-              <h2 class="card-title" style="display:flex;align-items:center;gap:8px;">
-                <span class="live-pulse-dot" aria-hidden="true"></span>
-                <span>Live Board Reaction</span>
-              </h2>
-              <p class="card-desc" style="margin-top:2px;" id="live-reaction-subtitle">
-                ${snap.rows.length > 0 ? 'Previewing current board with unsaved edits.' : 'Demo preview updating live as you edit.'}
-              </p>
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+                <span style="font-size:11px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;color:var(--text-muted);">
+                  Needs attention queue
+                </span>
+                <span class="tabular" style="font-size:11px;color:var(--text-muted);" id="live-attention-count">0</span>
+              </div>
+              <div class="attention-scroll" id="live-attention-scroll"></div>
             </div>
-          </div>
-
-          <div class="live-stat-row" id="live-stat-row">
-            <div class="live-stat-pill">
-              <span class="live-stat-label">Ready</span>
-              <span class="live-stat-value tabular" id="live-stat-ready">0</span>
-            </div>
-            <div class="live-stat-pill">
-              <span class="live-stat-label">Needs attention</span>
-              <span class="live-stat-value tabular" id="live-stat-attention">0</span>
-            </div>
-            <div class="live-stat-pill">
-              <span class="live-stat-label">Visible alerts</span>
-              <span class="live-stat-value tabular" id="live-stat-visible">${initialVisibleCount}/${orderedAlerts.length}</span>
-            </div>
-          </div>
-
-          <div>
-            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-              <span style="font-size:11px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;color:var(--text-muted);">
-                ${snap.rows.length > 0 ? 'Board rows' : 'Sample rows'}
-              </span>
-              <span style="font-size:11px;color:var(--text-muted);">Live order &amp; color</span>
-            </div>
-            <div class="live-preview-rows" id="live-preview-rows"></div>
-          </div>
-
-          <div style="min-width:0;">
-            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
-              <span style="font-size:11px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;color:var(--text-muted);">
-                Needs attention queue
-              </span>
-              <span class="tabular" style="font-size:11px;color:var(--text-muted);" id="live-attention-count">0</span>
-            </div>
-            <div class="attention-scroll" id="live-attention-scroll"></div>
-          </div>
-        </section>
-      </aside>
+          </section>
+        </aside>
+      </div>
     </div>
   `;
 
-  // Sub-nav switching (all panes remain mounted so unsaved inputs persist).
-  const subnav = container.querySelector('#rules-subnav') as HTMLElement | null;
-  subnav?.addEventListener('click', (e) => {
+  const shell = container.querySelector('[data-rules-shell="1"]') as HTMLElement;
+  const layoutEl = shell.querySelector('#rules-studio-layout') as HTMLElement;
+  const subnav = shell.querySelector('#rules-subnav') as HTMLElement;
+  const alertListEl = shell.querySelector('#alert-config-list') as HTMLElement;
+  const rulesListEl = shell.querySelector('#driver-rules-list') as HTMLElement;
+  const alertsTabCountEl = shell.querySelector('#rules-tab-count-alerts');
+  const driversTabCountEl = shell.querySelector('#rules-tab-count-drivers') as HTMLElement | null;
+  const statReadyEl = shell.querySelector('#live-stat-ready');
+  const statAttentionEl = shell.querySelector('#live-stat-attention');
+  const statVisibleEl = shell.querySelector('#live-stat-visible');
+  const previewRowsEl = shell.querySelector('#live-preview-rows');
+  const attentionScrollEl = shell.querySelector('#live-attention-scroll');
+  const attentionCountEl = shell.querySelector('#live-attention-count');
+  const form = shell.querySelector('#rules-form') as HTMLFormElement;
+
+  // Sub-nav switching (all panes stay mounted, toggle is-single-col for full width on non-alert tabs)
+  subnav.addEventListener('click', (e) => {
     const btn = (e.target as HTMLElement).closest('[data-rules-tab]') as HTMLButtonElement | null;
     if (!btn) return;
     const nextTab = btn.dataset.rulesTab as RulesTabId | undefined;
@@ -693,29 +739,19 @@ export function renderRulesView(container: HTMLElement): void {
       b.classList.toggle('is-active', selected);
       b.setAttribute('aria-selected', selected ? 'true' : 'false');
     });
-    container.querySelectorAll<HTMLElement>('.rules-pane').forEach((pane) => {
+    shell.querySelectorAll<HTMLElement>('.rules-pane').forEach((pane) => {
       pane.classList.toggle('is-active', pane.id === `rules-pane-${nextTab}`);
     });
+    layoutEl.classList.toggle('is-single-col', nextTab !== 'alerts');
   });
 
-  // Live Board Reaction updater — reads directly from current unsaved DOM state.
-  const alertListEl = container.querySelector('#alert-config-list') as HTMLElement | null;
-  const alertsTabCountEl = container.querySelector('#rules-tab-count-alerts');
-  const driversTabCountEl = container.querySelector('#rules-tab-count-drivers') as HTMLElement | null;
-  const statReadyEl = container.querySelector('#live-stat-ready');
-  const statAttentionEl = container.querySelector('#live-stat-attention');
-  const statVisibleEl = container.querySelector('#live-stat-visible');
-  const previewRowsEl = container.querySelector('#live-preview-rows');
-  const attentionScrollEl = container.querySelector('#live-attention-scroll');
-  const attentionCountEl = container.querySelector('#live-attention-count');
+  const currentSettings = (): DispatchSettings => state.snapshot?.data.settings ?? s;
 
   const readLiveAlertState = (): LiveAlertState => {
     const hidden = new Set<string>();
     const rankByCode = new Map<string, number>();
     const colorByCode = new Map<string, AlertColorToken>();
-    const rows = alertListEl
-      ? Array.from(alertListEl.querySelectorAll<HTMLElement>('[data-alert-row]'))
-      : [];
+    const rows = Array.from(alertListEl.querySelectorAll<HTMLElement>('[data-alert-row]'));
 
     rows.forEach((row, idx) => {
       const code = (row.dataset.alertRow ?? '').trim().toLowerCase();
@@ -757,17 +793,18 @@ export function renderRulesView(container: HTMLElement): void {
     const canon = canonicalAlertCode(lower);
     if (live.colorByCode.has(lower)) return live.colorByCode.get(lower)!;
     if (live.colorByCode.has(canon)) return live.colorByCode.get(canon)!;
-    return getAlertColor(issue.code, issue.severity, s);
+    return getAlertColor(issue.code, issue.severity, currentSettings());
   };
 
   const refreshLiveReaction = (): void => {
+    const liveSnap = state.snapshot;
     const live = readLiveAlertState();
     const sourceRows: LivePreviewRow[] =
-      snap.rows.length > 0
-        ? snap.rows.map((row, idx) => ({
+      liveSnap && liveSnap.rows.length > 0
+        ? liveSnap.rows.map((row, idx) => ({
             name: row.name || 'Unnamed driver',
             truck: row.truck || 'Unassigned',
-            issues: snap.issues[idx] ?? [],
+            issues: liveSnap.issues[idx] ?? [],
           }))
         : DEMO_PREVIEW_ROWS;
 
@@ -808,7 +845,7 @@ export function renderRulesView(container: HTMLElement): void {
             ? `<span class="badge badge-alert-${getLiveColor(top, live)}">${icon('alert', 11)}<span class="badge-text">${escapeHtml(getAlertShortLabel(top.code))}</span></span>`
             : `<span class="badge badge-mint">${icon('check', 11)}<span class="badge-text">Ready</span></span>`;
           return `
-            <div class="live-preview-row au-spot">
+            <div class="live-preview-row">
               <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1;">
                 <span style="font-size:12.5px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;">${escapeHtml(row.name)}</span>
                 <span class="live-truck-chip mono">${escapeHtml(row.truck)}</span>
@@ -852,43 +889,34 @@ export function renderRulesView(container: HTMLElement): void {
     }
   };
 
-  // Driver rules add/remove
-  const rulesBody = container.querySelector('#driver-rules-body') as HTMLElement;
-  const syncDriverRuleCount = (): void => {
-    if (!driversTabCountEl) return;
-    const count = rulesBody.querySelectorAll('[data-rule-name]').length;
-    driversTabCountEl.textContent = String(count);
-    driversTabCountEl.hidden = count === 0;
+  const readAlertSettings = () => {
+    const cur = currentSettings();
+    const knownCodes = new Set<string>(DEFAULT_ALERT_ORDER);
+    const preservedHidden = (cur.hidden_issue_codes ?? []).filter(
+      (c) => !knownCodes.has(c.trim().toLowerCase())
+    );
+    const hidden_issue_codes: string[] = [...preservedHidden];
+    const alert_severity_order: string[] = [];
+    const alert_colors: Record<string, string> = {};
+    alertListEl.querySelectorAll<HTMLElement>('[data-alert-row]').forEach((row) => {
+      const code = (row.dataset.alertRow ?? '').trim().toLowerCase();
+      if (!code) return;
+      alert_severity_order.push(code);
+      const cb = row.querySelector<HTMLInputElement>('[data-alert-code]');
+      if (cb && !cb.checked) {
+        hidden_issue_codes.push(code);
+      }
+      const chosen = (row.dataset.selectedColor ?? '').trim().toLowerCase();
+      if (chosen) {
+        alert_colors[code] = chosen;
+      }
+    });
+    return { hidden_issue_codes, alert_severity_order, alert_colors };
   };
-  container.querySelector('#btn-add-driver-rule')?.addEventListener('click', () => {
-    rulesBody.querySelector('.empty-rule-row')?.remove();
-    const tr = document.createElement('tr');
-    tr.innerHTML = driverRuleRowCellsHtml({
-      driver_name: '',
-      allowed_makes: [],
-      preferred_unit: null,
-      exclude_prefixes: [],
-      exclude_sleeper_on_primary: false,
-      priority_rank: 0,
-    });
-    rulesBody.appendChild(tr);
-    tr.querySelector('[data-remove-rule]')?.addEventListener('click', () => {
-      tr.remove();
-      syncDriverRuleCount();
-    });
-    syncDriverRuleCount();
-    (tr.querySelector('[data-rule-name]') as HTMLInputElement | null)?.focus();
-  });
-  rulesBody.querySelectorAll('[data-remove-rule]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      btn.closest('tr')?.remove();
-      syncDriverRuleCount();
-    });
-  });
 
   const readNtfy = () => {
-    const q = (id: string) => container.querySelector(id) as HTMLInputElement | HTMLSelectElement;
-    const enabled = container.querySelector('#ntfy-enabled') as HTMLInputElement;
+    const q = (id: string) => shell.querySelector(id) as HTMLInputElement | HTMLSelectElement;
+    const enabled = shell.querySelector('#ntfy-enabled') as HTMLInputElement;
     const lead = Math.min(60, Math.max(0, Math.round(Number(q('#ntfy-lead').value) || 0)));
     return {
       ntfy_enabled: enabled.checked,
@@ -900,8 +928,159 @@ export function renderRulesView(container: HTMLElement): void {
     };
   };
 
+  const readDriverRules = (): DriverRule[] => {
+    const driver_rules: DriverRule[] = [];
+    rulesListEl.querySelectorAll<HTMLElement>('[data-driver-rule-card]').forEach((card) => {
+      const nameInput = card.querySelector<HTMLInputElement>('[data-rule-name]');
+      if (!nameInput) return;
+      const driver_name = nameInput.value.trim();
+      if (!driver_name) return;
+      const allowed_makes = (card.querySelector<HTMLInputElement>('[data-rule-makes]')?.value ?? '')
+        .split(',')
+        .map((x) => x.trim())
+        .filter(Boolean);
+      const prefRaw = (card.querySelector<HTMLInputElement>('[data-rule-pref]')?.value ?? '')
+        .trim()
+        .toUpperCase();
+      const exclude_prefixes = (card.querySelector<HTMLInputElement>('[data-rule-excl]')?.value ?? '')
+        .split(',')
+        .map((x) => x.trim().toUpperCase())
+        .filter(Boolean);
+      const priority_rank = Number(card.querySelector<HTMLInputElement>('[data-rule-rank]')?.value ?? 0);
+      const exclude_sleeper_on_primary = Boolean(
+        card.querySelector<HTMLInputElement>('[data-rule-nosleep]')?.checked
+      );
+      driver_rules.push({
+        driver_name,
+        allowed_makes,
+        preferred_unit: prefRaw || null,
+        exclude_prefixes,
+        exclude_sleeper_on_primary,
+        priority_rank: Number.isNaN(priority_rank) ? 0 : priority_rank,
+      });
+    });
+    return driver_rules;
+  };
+
+  const buildNextSettings = (override?: Partial<DispatchSettings>): DispatchSettings => {
+    const cur = currentSettings();
+    const prefInput = form.querySelector<HTMLInputElement>('input[name="preferred_priority_tag_or_prefix"]');
+    const flagInput = form.querySelector<HTMLInputElement>('input[name="issue_flag_label"]');
+    const sleeperCb = form.querySelector<HTMLInputElement>('input[name="priority_requires_sleeper"]');
+    return {
+      primary_tour_label: cur.primary_tour_label || 'Standard',
+      priority_tour_label: cur.priority_tour_label || 'Priority',
+      priority_tour_match_regex: cur.priority_tour_match_regex,
+      priority_requires_sleeper: sleeperCb ? sleeperCb.checked : Boolean(cur.priority_requires_sleeper),
+      preferred_priority_tag_or_prefix: prefInput ? prefInput.value.trim() : cur.preferred_priority_tag_or_prefix,
+      sleeper_reserve_count: cur.sleeper_reserve_count,
+      issue_flag_label: (flagInput?.value.trim() || cur.issue_flag_label || 'Telematics / ELD'),
+      reuse_hour_pairs: cur.reuse_hour_pairs,
+      retention_days: cur.retention_days,
+      driver_rules: readDriverRules(),
+      ...readNtfy(),
+      ...readAlertSettings(),
+      ...override,
+    };
+  };
+
+  const saveNow = async (override?: Partial<DispatchSettings>): Promise<void> => {
+    setAutosavePill(shell, 'Saving...', 'saving');
+    const next = buildNextSettings(override);
+    const ok = await doUpdateSettings(next, { silent: true });
+    if (ok) {
+      lastShellSettingsRev = state.snapshot?.data.revision ?? lastShellSettingsRev;
+      setAutosavePill(shell, 'Saved', 'saved');
+    } else {
+      setAutosavePill(shell, 'Save failed', 'error');
+    }
+  };
+
+  const scheduleAutoSave = (delayMs = 250): void => {
+    if (autoSaveTimer !== null) {
+      window.clearTimeout(autoSaveTimer);
+      autoSaveTimer = null;
+    }
+    setAutosavePill(shell, 'Saving...', 'saving');
+    if (delayMs <= 0) {
+      void saveNow();
+      return;
+    }
+    autoSaveTimer = window.setTimeout(() => {
+      autoSaveTimer = null;
+      void saveNow();
+    }, delayMs);
+  };
+
+  const syncDriverRuleCount = (): void => {
+    if (!driversTabCountEl) return;
+    const count = rulesListEl.querySelectorAll('[data-driver-rule-card]').length;
+    driversTabCountEl.textContent = String(count);
+    driversTabCountEl.hidden = count === 0;
+  };
+
+  // Add/remove driver rule cards
+  shell.querySelector('#btn-add-driver-rule')?.addEventListener('click', () => {
+    rulesListEl.querySelector('.empty-rule-card')?.remove();
+    const tmp = document.createElement('div');
+    tmp.innerHTML = driverRuleCardHtml({
+      driver_name: '',
+      allowed_makes: [],
+      preferred_unit: null,
+      exclude_prefixes: [],
+      exclude_sleeper_on_primary: false,
+      priority_rank: 0,
+    });
+    const card = tmp.firstElementChild as HTMLElement;
+    rulesListEl.appendChild(card);
+    syncDriverRuleCount();
+    card.querySelector<HTMLInputElement>('[data-rule-name]')?.focus();
+  });
+
+  rulesListEl.addEventListener('click', (e) => {
+    const removeBtn = (e.target as HTMLElement).closest('[data-remove-rule]');
+    if (!removeBtn) return;
+    removeBtn.closest('[data-driver-rule-card]')?.remove();
+    if (rulesListEl.querySelectorAll('[data-driver-rule-card]').length === 0) {
+      rulesListEl.innerHTML = `<div class="empty-rule-card" style="color:var(--text-muted);text-align:center;padding:24px;">No custom driver rules configured.</div>`;
+    }
+    syncDriverRuleCount();
+    scheduleAutoSave(0);
+  });
+
+  rulesListEl.addEventListener('input', (e) => {
+    const target = e.target as HTMLInputElement;
+    if (target.type === 'checkbox') return;
+    scheduleAutoSave(250);
+  });
+
+  rulesListEl.addEventListener('change', (e) => {
+    const target = e.target as HTMLInputElement;
+    if (target.type === 'checkbox') {
+      scheduleAutoSave(0);
+    }
+  });
+
+  // Dispatch defaults auto-save
+  const toursPane = form.querySelector('#rules-pane-tours') as HTMLElement;
+  toursPane.addEventListener('input', (e) => {
+    const target = e.target as HTMLInputElement;
+    if (target.type === 'checkbox') return;
+    scheduleAutoSave(250);
+  });
+  toursPane.addEventListener('change', (e) => {
+    const target = e.target as HTMLInputElement;
+    if (target.type === 'checkbox') {
+      scheduleAutoSave(0);
+    }
+  });
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    scheduleAutoSave(0);
+  });
+
+  // Alerts & Colors controls (instant auto-save + live preview)
   const syncAlertRowNumbers = (): void => {
-    if (!alertListEl) return;
     const rows = Array.from(alertListEl.querySelectorAll<HTMLElement>('[data-alert-row]'));
     rows.forEach((row, idx) => {
       const rankEl = row.querySelector('[data-alert-rank]');
@@ -913,30 +1092,21 @@ export function renderRulesView(container: HTMLElement): void {
     });
   };
 
-  const triggerHopAnimation = (row: HTMLElement, dir: 'up' | 'down'): void => {
-    row.classList.remove('is-hop-up', 'is-hop-down');
-    void row.offsetWidth;
-    const cls = dir === 'up' ? 'is-hop-up' : 'is-hop-down';
-    row.classList.add(cls);
-    window.setTimeout(() => row.classList.remove(cls), 340);
-  };
-
-  alertListEl?.addEventListener('click', (e) => {
+  alertListEl.addEventListener('click', (e) => {
     const target = e.target as HTMLElement;
     const moveBtn = target.closest('[data-alert-move]') as HTMLButtonElement | null;
     if (moveBtn) {
       const row = moveBtn.closest('[data-alert-row]') as HTMLElement | null;
-      if (!row || !alertListEl) return;
+      if (!row) return;
       const dir = moveBtn.dataset.alertMove === 'up' ? 'up' : 'down';
       if (dir === 'up' && row.previousElementSibling) {
         alertListEl.insertBefore(row, row.previousElementSibling);
-        triggerHopAnimation(row, 'up');
       } else if (dir === 'down' && row.nextElementSibling) {
         alertListEl.insertBefore(row.nextElementSibling, row);
-        triggerHopAnimation(row, 'down');
       }
       syncAlertRowNumbers();
       refreshLiveReaction();
+      scheduleAutoSave(0);
       return;
     }
     const swatchBtn = target.closest('[data-alert-swatch]') as HTMLButtonElement | null;
@@ -956,6 +1126,7 @@ export function renderRulesView(container: HTMLElement): void {
         preview.className = `badge alert-preview-badge badge-alert-${nextColor}`;
       }
       refreshLiveReaction();
+      scheduleAutoSave(0);
       return;
     }
     const labelToggle = target.closest('[data-alert-label-toggle]');
@@ -966,160 +1137,82 @@ export function renderRulesView(container: HTMLElement): void {
         cb.checked = !cb.checked;
         row?.classList.toggle('is-hidden', !cb.checked);
         refreshLiveReaction();
+        scheduleAutoSave(0);
       }
     }
   });
 
-  alertListEl?.addEventListener('change', (e) => {
+  alertListEl.addEventListener('change', (e) => {
     const cb = (e.target as HTMLElement).closest('[data-alert-code]') as HTMLInputElement | null;
     if (cb) {
       cb.closest('[data-alert-row]')?.classList.toggle('is-hidden', !cb.checked);
       refreshLiveReaction();
+      scheduleAutoSave(0);
     }
   });
 
-  const readAlertSettings = () => {
-    const knownCodes = new Set<string>(DEFAULT_ALERT_ORDER);
-    const preservedHidden = (s.hidden_issue_codes ?? []).filter(
-      (c) => !knownCodes.has(c.trim().toLowerCase())
-    );
-    const hidden_issue_codes: string[] = [...preservedHidden];
-    const alert_severity_order: string[] = [];
-    const alert_colors: Record<string, string> = {};
-    container.querySelectorAll<HTMLElement>('[data-alert-row]').forEach((row) => {
-      const code = (row.dataset.alertRow ?? '').trim().toLowerCase();
-      if (!code) return;
-      alert_severity_order.push(code);
-      const cb = row.querySelector<HTMLInputElement>('[data-alert-code]');
-      if (cb && !cb.checked) {
-        hidden_issue_codes.push(code);
-      }
-      const chosen = (row.dataset.selectedColor ?? '').trim().toLowerCase();
-      if (chosen) {
-        alert_colors[code] = chosen;
-      }
-    });
-    return { hidden_issue_codes, alert_severity_order, alert_colors };
-  };
-
-  container.querySelector('#btn-reset-alert-settings')?.addEventListener('click', () => {
-    void doUpdateSettings({
-      ...s,
-      ...readNtfy(),
+  shell.querySelector('#btn-reset-alert-settings')?.addEventListener('click', () => {
+    const resetSettings: DispatchSettings = {
+      ...currentSettings(),
       hidden_issue_codes: [],
       alert_severity_order: [],
       alert_colors: {},
-    });
+    };
+    alertListEl.innerHTML = alertRowsHtml(resetSettings);
+    refreshLiveReaction();
+    void saveNow({ hidden_issue_codes: [], alert_severity_order: [], alert_colors: {} });
   });
-  container.querySelector('#btn-save-alert-visibility')?.addEventListener('click', () => {
-    void doUpdateSettings({
-      ...s,
-      ...readNtfy(),
-      ...readAlertSettings(),
-    });
+
+  // Phone alerts (ntfy) auto-save + test button
+  const ntfyCard = shell.querySelector('#ntfy-card') as HTMLElement;
+  ntfyCard.addEventListener('input', (e) => {
+    const target = e.target as HTMLInputElement;
+    if (target.type === 'checkbox' || target.tagName === 'SELECT') return;
+    scheduleAutoSave(300);
   });
-  container.querySelector('#btn-ntfy-test')?.addEventListener('click', () => {
+  ntfyCard.addEventListener('change', (e) => {
+    const target = e.target as HTMLElement;
+    if ((target as HTMLInputElement).type === 'checkbox' || target.tagName === 'SELECT') {
+      scheduleAutoSave(0);
+    }
+  });
+  shell.querySelector('#btn-ntfy-test')?.addEventListener('click', () => {
     const n = readNtfy();
     void doTestNtfy(n.ntfy_server_url, n.ntfy_topic, n.ntfy_priority);
   });
-  container.querySelector('#btn-ntfy-save')?.addEventListener('click', () => {
-    void doUpdateSettings({
-      ...s,
-      ...readNtfy(),
-      ...readAlertSettings(),
-    });
-  });
-
-  // Save dispatch rules
-  const form = container.querySelector('#rules-form') as HTMLFormElement;
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const fd = new FormData(form);
-    const driver_rules: DriverRule[] = [];
-    rulesBody.querySelectorAll('tr').forEach((tr) => {
-      const nameInput = tr.querySelector('[data-rule-name]') as HTMLInputElement | null;
-      if (!nameInput) return;
-      const driver_name = nameInput.value.trim();
-      if (!driver_name) return;
-      const allowed_makes = ((tr.querySelector('[data-rule-makes]') as HTMLInputElement)?.value ?? '')
-        .split(',')
-        .map((x) => x.trim())
-        .filter(Boolean);
-      const prefRaw = ((tr.querySelector('[data-rule-pref]') as HTMLInputElement)?.value ?? '')
-        .trim()
-        .toUpperCase();
-      const exclude_prefixes = ((tr.querySelector('[data-rule-excl]') as HTMLInputElement)?.value ?? '')
-        .split(',')
-        .map((x) => x.trim().toUpperCase())
-        .filter(Boolean);
-      const priority_rank = Number(
-        (tr.querySelector('[data-rule-rank]') as HTMLInputElement)?.value ?? 0
-      );
-      const exclude_sleeper_on_primary = Boolean(
-        (tr.querySelector('[data-rule-nosleep]') as HTMLInputElement)?.checked
-      );
-      driver_rules.push({
-        driver_name,
-        allowed_makes,
-        preferred_unit: prefRaw || null,
-        exclude_prefixes,
-        exclude_sleeper_on_primary,
-        priority_rank: Number.isNaN(priority_rank) ? 0 : priority_rank,
-      });
-    });
-
-    const nextSettings: DispatchSettings = {
-      primary_tour_label: String(fd.get('primary_tour_label') ?? '').trim() || 'Standard',
-      priority_tour_label: String(fd.get('priority_tour_label') ?? '').trim() || 'Priority',
-      priority_tour_match_regex: s.priority_tour_match_regex,
-      priority_requires_sleeper: (
-        form.querySelector('input[name="priority_requires_sleeper"]') as HTMLInputElement
-      ).checked,
-      preferred_priority_tag_or_prefix: String(fd.get('preferred_priority_tag_or_prefix') ?? '').trim(),
-      sleeper_reserve_count: s.sleeper_reserve_count,
-      issue_flag_label: String(fd.get('issue_flag_label') ?? '').trim() || s.issue_flag_label || 'Telematics / ELD',
-      reuse_hour_pairs: s.reuse_hour_pairs,
-      retention_days: s.retention_days,
-      driver_rules,
-      ntfy_enabled: s.ntfy_enabled,
-      ntfy_server_url: s.ntfy_server_url,
-      ntfy_topic: s.ntfy_topic,
-      ntfy_priority: s.ntfy_priority,
-      ntfy_lead_minutes: s.ntfy_lead_minutes,
-      ntfy_timezone: s.ntfy_timezone,
-      ...readAlertSettings(),
-    };
-    Object.assign(nextSettings, readNtfy());
-    await doUpdateSettings(nextSettings);
-  });
 
   // Reduce motion toggle
-  container.querySelector('#toggle-reduce-motion')?.addEventListener('change', (e) => {
+  shell.querySelector('#toggle-reduce-motion')?.addEventListener('change', (e) => {
     toggleReduceMotion((e.target as HTMLInputElement).checked);
   });
 
-  // Updates
-  container.querySelector('#btn-check-updates')?.addEventListener('click', () => void doCheckUpdates());
-  container.querySelector('#btn-install-update')?.addEventListener('click', () => void doInstallUpdate());
+  // Updates (delegated because card contents refresh when updateInfo/updateBusy changes)
+  shell.querySelector('#rules-updates-card')?.addEventListener('click', (e) => {
+    const target = e.target as HTMLElement;
+    if (target.closest('#btn-check-updates')) {
+      void doCheckUpdates();
+    } else if (target.closest('#btn-install-update')) {
+      void doInstallUpdate();
+    }
+  });
 
   // Backups
-  container.querySelector('#btn-refresh-backups')?.addEventListener('click', () => void doLoadBackups());
-  container.querySelectorAll('[data-restore-backup]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const name = (btn as HTMLElement).dataset.restoreBackup!;
-      void doRestoreBackup(name);
-    });
+  shell.querySelector('#btn-refresh-backups')?.addEventListener('click', () => void doLoadBackups());
+  shell.querySelector('#rules-backups-list')?.addEventListener('click', (e) => {
+    const btn = (e.target as HTMLElement).closest('[data-restore-backup]') as HTMLElement | null;
+    if (!btn) return;
+    void doRestoreBackup(btn.dataset.restoreBackup!);
   });
 
   // Legacy import
-  const legacyTextarea = container.querySelector('#legacy-json-input') as HTMLTextAreaElement;
-  container.querySelector('#legacy-json-file')?.addEventListener('change', async (e) => {
+  const legacyTextarea = shell.querySelector('#legacy-json-input') as HTMLTextAreaElement;
+  shell.querySelector('#legacy-json-file')?.addEventListener('change', async (e) => {
     const file = (e.target as HTMLInputElement).files?.[0];
     if (!file) return;
     legacyTextarea.value = await file.text();
     showToast(`Loaded ${file.name}`, 'default');
   });
-  container.querySelector('#btn-import-legacy')?.addEventListener('click', async () => {
+  shell.querySelector('#btn-import-legacy')?.addEventListener('click', async () => {
     if (!legacyTextarea.value.trim()) {
       legacyTextarea.focus();
       return;
@@ -1128,26 +1221,106 @@ export function renderRulesView(container: HTMLElement): void {
     if (ok) legacyTextarea.value = '';
   });
 
-  // Initial Live Board Reaction render
+  lastShellSettingsRev = snap.data.revision;
+  lastSystemBackupsSig = `${state.backupsLoading}|${state.backups.join('\x01')}`;
+  lastSystemUpdateSig = `${state.updateBusy}|${state.updateInfo?.available ?? ''}|${state.updateInfo?.latest_version ?? ''}|${state.appVersion}`;
   refreshLiveReaction();
+  return shell;
 }
 
-function driverRuleRowCellsHtml(r: DriverRule): string {
-  return `
-    <td><input class="input" data-rule-name value="${escapeHtml(r.driver_name)}" placeholder="Driver name" /></td>
-    <td><input class="input" data-rule-makes value="${escapeHtml(r.allowed_makes.join(', '))}" placeholder="Any" /></td>
-    <td><input class="input mono" data-rule-pref value="${escapeHtml(r.preferred_unit ?? '')}" placeholder="Unit ID" style="width:108px;" /></td>
-    <td><input class="input mono" data-rule-excl value="${escapeHtml(r.exclude_prefixes.join(', '))}" placeholder="Prefix" style="width:108px;" /></td>
-    <td><input class="input tabular" type="number" data-rule-rank value="${r.priority_rank}" style="width:68px;" /></td>
-    <td style="text-align:center;">${switchHtml({
-      checked: Boolean(r.exclude_sleeper_on_primary),
-      ariaLabel: 'Exclude sleeper on primary',
-      dataAttrs: 'data-rule-nosleep',
-    })}</td>
-    <td style="text-align:right;"><button type="button" class="btn btn-ghost btn-icon btn-sm" data-remove-rule aria-label="Remove rule">${icon('trash', 14)}</button></td>
-  `;
+function updateRulesView(shell: HTMLElement): void {
+  const snap = state.snapshot;
+  if (!snap) return;
+
+  // Sync reduce motion switch if toggled elsewhere
+  const rmCb = shell.querySelector('#toggle-reduce-motion') as HTMLInputElement | null;
+  if (rmCb && rmCb.checked !== Boolean(state.reduceMotion)) {
+    rmCb.checked = Boolean(state.reduceMotion);
+  }
+
+  // Update backups list cleanly if changed
+  const backupsSig = `${state.backupsLoading}|${state.backups.join('\x01')}`;
+  if (backupsSig !== lastSystemBackupsSig) {
+    lastSystemBackupsSig = backupsSig;
+    const listEl = shell.querySelector('#rules-backups-list');
+    if (listEl) listEl.innerHTML = renderBackupsListHtml();
+  }
+
+  // Update updates card cleanly if changed
+  const updateSig = `${state.updateBusy}|${state.updateInfo?.available ?? ''}|${state.updateInfo?.latest_version ?? ''}|${state.appVersion}`;
+  if (updateSig !== lastSystemUpdateSig) {
+    lastSystemUpdateSig = updateSig;
+    const updCard = shell.querySelector('#rules-updates-card');
+    if (updCard) updCard.innerHTML = renderUpdatesSectionHtml();
+  }
+
+  // If external reload (backup restore / legacy import / remote sync) bumped revision while not actively editing an input, sync form fields
+  const activeTag = document.activeElement?.tagName ?? '';
+  const isEditingField =
+    activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
+  if (snap.data.revision !== lastShellSettingsRev && !isEditingField) {
+    lastShellSettingsRev = snap.data.revision;
+    const s = snap.data.settings;
+    const alertListEl = shell.querySelector('#alert-config-list');
+    if (alertListEl) alertListEl.innerHTML = alertRowsHtml(s);
+    const rulesListEl = shell.querySelector('#driver-rules-list');
+    if (rulesListEl) {
+      rulesListEl.innerHTML =
+        s.driver_rules.length === 0
+          ? `<div class="empty-rule-card" style="color:var(--text-muted);text-align:center;padding:24px;">No custom driver rules configured.</div>`
+          : s.driver_rules.map((r) => driverRuleCardHtml(r)).join('');
+    }
+    const driversCount = shell.querySelector('#rules-tab-count-drivers') as HTMLElement | null;
+    if (driversCount) {
+      driversCount.textContent = String(s.driver_rules.length);
+      driversCount.hidden = s.driver_rules.length === 0;
+    }
+    const prefInput = shell.querySelector<HTMLInputElement>('input[name="preferred_priority_tag_or_prefix"]');
+    if (prefInput) prefInput.value = s.preferred_priority_tag_or_prefix;
+    const flagInput = shell.querySelector<HTMLInputElement>('input[name="issue_flag_label"]');
+    if (flagInput) flagInput.value = s.issue_flag_label;
+    const sleeperCb = shell.querySelector<HTMLInputElement>('input[name="priority_requires_sleeper"]');
+    if (sleeperCb) sleeperCb.checked = Boolean(s.priority_requires_sleeper);
+    const ntfyEnabled = shell.querySelector<HTMLInputElement>('#ntfy-enabled');
+    if (ntfyEnabled) ntfyEnabled.checked = Boolean(s.ntfy_enabled);
+    const ntfyTopic = shell.querySelector<HTMLInputElement>('#ntfy-topic');
+    if (ntfyTopic) ntfyTopic.value = s.ntfy_topic ?? '';
+    const ntfyLead = shell.querySelector<HTMLInputElement>('#ntfy-lead');
+    if (ntfyLead) ntfyLead.value = String(s.ntfy_lead_minutes ?? 0);
+    const ntfyTz = shell.querySelector<HTMLSelectElement>('#ntfy-timezone');
+    if (ntfyTz) ntfyTz.value = (s.ntfy_timezone ?? '').trim() || 'America/Chicago';
+    const ntfyPrio = shell.querySelector<HTMLSelectElement>('#ntfy-priority');
+    if (ntfyPrio) ntfyPrio.value = String([3, 4, 5].includes(Number(s.ntfy_priority)) ? Number(s.ntfy_priority) : 5);
+    const ntfyServer = shell.querySelector<HTMLInputElement>('#ntfy-server');
+    if (ntfyServer) ntfyServer.value = s.ntfy_server_url || 'https://ntfy.sh';
+  }
+
+  // Update subtitle text in Live Board Reaction if row count changed
+  const subEl = shell.querySelector('#live-reaction-subtitle');
+  if (subEl) {
+    const nextSub = snap.rows.length > 0 ? 'Previewing current board live.' : 'Demo preview updating live as you edit.';
+    if (subEl.textContent !== nextSub) subEl.textContent = nextSub;
+  }
+  const headEl = shell.querySelector('#live-preview-rows-heading');
+  if (headEl) {
+    const nextHead = snap.rows.length > 0 ? 'Board rows' : 'Sample rows';
+    if (headEl.textContent !== nextHead) headEl.textContent = nextHead;
+  }
 }
 
-function driverRuleRowHtml(r: DriverRule): string {
-  return `<tr>${driverRuleRowCellsHtml(r)}</tr>`;
+export function renderRulesView(container: HTMLElement): void {
+  const snap = state.snapshot;
+  if (!snap) {
+    if (!container.querySelector('[data-rules-shell="1"]')) {
+      container.innerHTML = `<div class="panel"><div class="empty-state"><p class="empty-desc">Loading rules...</p></div></div>`;
+    }
+    return;
+  }
+
+  let shell = container.querySelector('[data-rules-shell="1"]') as HTMLElement | null;
+  if (!shell) {
+    shell = mountRulesShell(container);
+    return;
+  }
+  updateRulesView(shell);
 }

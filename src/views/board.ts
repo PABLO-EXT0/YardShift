@@ -1,5 +1,5 @@
-// Assignments board view — Aurora Spotlight Deck hero, telemetry strip,
-// pointer drag-and-drop with full FxOverlay, + Add row composer, and spare rack.
+// Assignments board view — hero, telemetry strip,
+// pointer drag-and-drop, + Add row composer, and spare rack.
 
 import { getAlertColor, getAlertRank } from '../api';
 import {
@@ -11,8 +11,6 @@ import {
   openRowComposerModal,
 } from '../components/modals';
 import { icon } from '../icons';
-import { CanyonScene } from '../motion/canyon';
-import type { FxOverlay } from '../motion/fx';
 import {
   clearBoardRowSelection,
   computeBoardCounts,
@@ -42,7 +40,16 @@ import {
 import type { BoardFilter } from '../state/store';
 import { renderOnboarding } from './onboarding';
 
-let canyonScene: CanyonScene | null = null;
+interface BoardFxOverlay {
+  setReducedMotion?: (reduced: boolean) => void;
+  setDragPill: (pill: { x: number; y: number; label: string; valid?: boolean } | null) => void;
+  setEdgeScrollBadge: (
+    dir: 'up' | 'down' | null,
+    rect?: { left: number; top: number; width: number; height: number }
+  ) => void;
+  spawnSparks: (x: number, y: number, count?: number) => void;
+}
+
 let dragCleanup: (() => void) | null = null;
 
 // ── Mounted-shell state (no full re-render on edits) ─────────────────────────
@@ -116,15 +123,11 @@ export function destroyBoardView(): void {
     dragCleanup = null;
   }
   removeBoardListeners();
-  if (canyonScene) {
-    canyonScene.destroy();
-    canyonScene = null;
-  }
   resetMounted();
 }
 
-export function syncBoardReducedMotion(reduced: boolean): void {
-  canyonScene?.setReducedMotion(reduced);
+export function syncBoardReducedMotion(_reduced: boolean): void {
+  // No canvas animations remain.
 }
 
 interface ActiveDrag {
@@ -144,11 +147,11 @@ interface ActiveDrag {
   lastClientY: number;
 }
 
-export function renderBoardView(container: HTMLElement, fx: FxOverlay): void {
+export function renderBoardView(container: HTMLElement, fx: BoardFxOverlay): void {
   const snap = state.snapshot;
   if (!snap) {
     if (!container.querySelector('[data-board-shell="1"]')) {
-      container.innerHTML = `<div class="panel au-spot"><div class="empty-state"><p class="empty-desc">Loading schedule...</p></div></div>`;
+      container.innerHTML = `<div class="panel"><div class="empty-state"><p class="empty-desc">Loading schedule...</p></div></div>`;
     }
     return;
   }
@@ -157,7 +160,6 @@ export function renderBoardView(container: HTMLElement, fx: FxOverlay): void {
     if (container.querySelector('#welcome-road')) return;
     destroyBoardView();
     renderOnboarding(container);
-    attachRoad(container.querySelector('#welcome-road'));
     return;
   }
 
@@ -168,22 +170,11 @@ export function renderBoardView(container: HTMLElement, fx: FxOverlay): void {
   updateBoardView(shell);
 }
 
-function attachRoad(canvas: HTMLCanvasElement | null): void {
-  if (canvas) {
-    try {
-      canyonScene = new CanyonScene(canvas, { reducedMotion: state.reduceMotion });
-    } catch {
-      // Ignore in headless test environments without 2D canvas
-    }
-  }
-}
-
-function mountBoardShell(container: HTMLElement, fx: FxOverlay): HTMLElement {
+function mountBoardShell(container: HTMLElement, fx: BoardFxOverlay): HTMLElement {
   destroyBoardView();
   container.innerHTML = `
     <div class="board-shell" data-board-shell="1">
-    <section class="aurora-hero au-spot" aria-label="Aurora Dispatch Deck">
-      <div class="aurora-ribbon" aria-hidden="true"></div>
+    <section class="aurora-hero" aria-label="Aurora Dispatch Deck">
       <div class="aurora-hero-inner">
         <div class="aurora-hero-main">
           <div class="canyon-brand-line">
@@ -209,7 +200,7 @@ function mountBoardShell(container: HTMLElement, fx: FxOverlay): HTMLElement {
           </div>
         </div>
 
-        <aside class="summary-card-amber au-spot" aria-label="Assigned trucks summary">
+        <aside class="summary-card-amber" aria-label="Assigned trucks summary">
           <div class="summary-label">Assigned trucks</div>
           <div class="summary-body">
             <div class="summary-figure">
@@ -226,22 +217,22 @@ function mountBoardShell(container: HTMLElement, fx: FxOverlay): HTMLElement {
     </section>
 
     <div class="horizon-kpi-strip" id="board-kpi-strip" aria-label="Board telemetry">
-      <div class="horizon-kpi-card au-spot is-neutral" id="kpi-card-rolled" role="status">
+      <div class="horizon-kpi-card is-neutral" id="kpi-card-rolled" role="status">
         <div class="kpi-label">Rolled</div>
         <div class="kpi-value tabular" id="kpi-val-rolled">0</div>
         <div class="kpi-sub">Carry-over runs</div>
       </div>
-      <button type="button" class="horizon-kpi-card au-spot is-neutral" id="kpi-card-gaps" data-kpi-filter="unassigned" style="text-align:left;text-decoration:none;cursor:pointer;">
+      <button type="button" class="horizon-kpi-card is-neutral" id="kpi-card-gaps" data-kpi-filter="unassigned" style="text-align:left;text-decoration:none;cursor:pointer;">
         <div class="kpi-label">Open gaps</div>
         <div class="kpi-value tabular" id="kpi-val-gaps">0</div>
         <div class="kpi-sub">Rows needing a truck</div>
       </button>
-      <div class="horizon-kpi-card au-spot is-mint" id="kpi-card-spares" role="status">
+      <div class="horizon-kpi-card is-mint" id="kpi-card-spares" role="status">
         <div class="kpi-label">Clean spares</div>
         <div class="kpi-value tabular" id="kpi-val-spares">0</div>
         <div class="kpi-sub" id="kpi-sub-spares">Ready to dispatch</div>
       </div>
-      <button type="button" class="horizon-kpi-card au-spot is-neutral" id="kpi-card-attention" data-kpi-action="attention" style="text-align:left;text-decoration:none;cursor:pointer;">
+      <button type="button" class="horizon-kpi-card is-neutral" id="kpi-card-attention" data-kpi-action="attention" style="text-align:left;text-decoration:none;cursor:pointer;">
         <div class="kpi-label">Needs attention</div>
         <div class="kpi-value tabular" id="kpi-val-attention">0</div>
         <div class="kpi-sub">Errors &amp; warnings</div>
@@ -251,7 +242,7 @@ function mountBoardShell(container: HTMLElement, fx: FxOverlay): HTMLElement {
     <div id="board-counters" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px;" role="tablist" aria-label="Filter assignments"></div>
 
     <div class="board-grid">
-      <section class="panel au-spot" aria-label="Driver assignments">
+      <section class="panel" aria-label="Driver assignments">
         <div class="panel-header">
           <div class="panel-title-group">
             <h2 class="panel-title">Assignments</h2>
@@ -339,7 +330,7 @@ function mountBoardShell(container: HTMLElement, fx: FxOverlay): HTMLElement {
       </section>
 
       <aside style="display:flex;flex-direction:column;gap:16px;">
-        <section class="panel au-spot spare-rack" aria-label="Spare trucks">
+        <section class="panel spare-rack" aria-label="Spare trucks">
           <div class="panel-header" style="padding:14px 16px;">
             <div class="panel-title-group">
               <h2 class="panel-title" style="font-size:15px;">Spare trucks</h2>
@@ -363,14 +354,11 @@ function mountBoardShell(container: HTMLElement, fx: FxOverlay): HTMLElement {
   `;
 
   const shell = container.querySelector('[data-board-shell="1"]') as HTMLElement;
-
-  const canvas = shell.querySelector('#board-canyon-canvas') as HTMLCanvasElement | null;
-  attachRoad(canvas);
   bindShell(shell, fx);
   return shell;
 }
 
-function bindShell(shell: HTMLElement, fx: FxOverlay): void {
+function bindShell(shell: HTMLElement, fx: BoardFxOverlay): void {
   const q = (sel: string): HTMLElement | null => shell.querySelector(sel);
 
   q('#btn-prev-day')?.addEventListener('click', () => void stepDate(-1));
@@ -526,22 +514,6 @@ function bindShell(shell: HTMLElement, fx: FxOverlay): void {
     }
   });
 
-  // 3D hover-tilt on spare cards (delegated)
-  const rack = q('#spare-rack') as HTMLElement;
-  rack.addEventListener('pointermove', (e) => {
-    if (state.reduceMotion) return;
-    const el = (e.target as HTMLElement).closest('.spare-card') as HTMLElement | null;
-    if (!el) return;
-    const r = el.getBoundingClientRect();
-    const px = (e.clientX - r.left) / Math.max(1, r.width) - 0.5;
-    const py = (e.clientY - r.top) / Math.max(1, r.height) - 0.5;
-    el.style.transform = `perspective(500px) rotateX(${(-py * 8).toFixed(2)}deg) rotateY(${(px * 10).toFixed(2)}deg) translateY(-1px)`;
-  });
-  rack.addEventListener('pointerout', (e) => {
-    const el = (e.target as HTMLElement).closest('.spare-card') as HTMLElement | null;
-    if (el && !el.contains(e.relatedTarget as Node | null)) el.style.transform = '';
-  });
-
   // In-place selection toggle (zero DOM teardown)
   selectionListener = (e: Event): void => {
     const idx = (e as CustomEvent<number | null>).detail;
@@ -628,7 +600,7 @@ function buildRowsHtml(
 
       return `
                 <div
-                  class="board-row au-spot${row.locked ? ' is-locked' : ''}${carryoverLabel ? ' row-carryover' : ''}${state.selectedRowIndices.has(index) ? ' row-selected' : ''}${isFlash ? ' is-swap-flash' : ''}"
+                  class="board-row${row.locked ? ' is-locked' : ''}${carryoverLabel ? ' row-carryover' : ''}${state.selectedRowIndices.has(index) ? ' row-selected' : ''}${isFlash ? ' is-swap-flash' : ''}"
                   data-row-index="${index}"
                   data-row-key="${escapeHtml(`${row.name}\u0001${row.time}\u0001${row.route}`)}"
                   role="listitem"
@@ -671,8 +643,14 @@ function buildRowsHtml(
                   <span class="time-cell">${escapeHtml(row.time || '—')}</span>
                   <div class="route-cell">
                     <span class="route-text" title="${escapeHtml(row.route)}">${escapeHtml(row.route || '—')}</span>
-                    ${row.priority_tour ? `<span class="badge badge-violet" style="height:20px;font-size:10px;padding:0 6px;">PRI</span>` : ''}
-                    ${carryoverLabel ? `<span class="badge badge-carryover">Carry-over ${escapeHtml(carryoverLabel)}</span>` : ''}
+                    ${
+                      row.priority_tour || carryoverLabel
+                        ? `<div class="route-badges">
+                      ${row.priority_tour ? `<span class="badge badge-violet badge-xs">PRI</span>` : ''}
+                      ${carryoverLabel ? `<span class="badge badge-carryover badge-xs">From ${escapeHtml(carryoverLabel)}</span>` : ''}
+                    </div>`
+                        : ''
+                    }
                   </div>
                   <div class="status-cell">${statusBadge}</div>
                   <div class="actions-cell" style="display:flex;justify-content:flex-end;gap:2px;">
@@ -702,7 +680,6 @@ function updateBoardView(shell: HTMLElement): void {
     });
 
   const dateChanged = mountedDate !== state.date;
-  const firstMount = mountedDate === '';
   const entering = dateChanged;
   mountedDate = state.date;
 
@@ -788,29 +765,9 @@ function updateBoardView(shell: HTMLElement): void {
     const rowsHtml = buildRowsHtml(snap, filtered, counts);
     if (rowsHtml !== lastRowsHtml || entering) {
       const scrollTop = list.scrollTop;
-      const oldRects = new Map<string, number>();
-      if (!entering && !firstMount && !state.reduceMotion) {
-        const seen = new Map<string, number>();
-        list.querySelectorAll('.board-row').forEach((el) => {
-          const key = (el as HTMLElement).dataset.rowKey ?? '';
-          const n = seen.get(key) ?? 0;
-          seen.set(key, n + 1);
-          oldRects.set(`${key}#${n}`, el.getBoundingClientRect().top);
-        });
-      }
       lastRowsHtml = rowsHtml;
       list.innerHTML = rowsHtml;
       list.scrollTop = scrollTop;
-
-      if (entering || firstMount) {
-        list.querySelectorAll('.board-row').forEach((el, i) => {
-          const rowEl = el as HTMLElement;
-          rowEl.classList.add('is-entering');
-          rowEl.style.animationDelay = `${Math.min(i, 12) * 28}ms`;
-        });
-      } else if (oldRects.size > 0) {
-        runFlip(list, oldRects);
-      }
     }
     applySelection(shell, state.selectedRowIndex);
   }
@@ -824,7 +781,7 @@ function updateBoardView(shell: HTMLElement): void {
             const t = snap.data.fleet[id];
             return `
                   <div
-                    class="spare-card au-spot"
+                    class="spare-card"
                     data-drag-spare="${escapeHtml(id)}"
                     role="button"
                     tabindex="0"
@@ -857,7 +814,7 @@ function updateBoardView(shell: HTMLElement): void {
   const attentionHtml =
     attentionRows.length > 0
       ? `
-        <section class="panel au-spot" aria-label="Needs attention">
+        <section class="panel" aria-label="Needs attention">
           <div class="panel-header" style="padding:14px 16px;">
             <h2 class="panel-title" style="font-size:15px;">Needs attention</h2>
             <span class="badge badge-amber">${attentionRows.length}</span>
@@ -896,35 +853,6 @@ function updateBoardView(shell: HTMLElement): void {
 
 }
 
-function runFlip(list: HTMLElement, oldTops: Map<string, number>): void {
-  const seen = new Map<string, number>();
-  const moved: HTMLElement[] = [];
-  list.querySelectorAll('.board-row').forEach((el) => {
-    const rowEl = el as HTMLElement;
-    const key = rowEl.dataset.rowKey ?? '';
-    const n = seen.get(key) ?? 0;
-    seen.set(key, n + 1);
-    const oldTop = oldTops.get(`${key}#${n}`);
-    if (oldTop === undefined) return;
-    const dy = oldTop - rowEl.getBoundingClientRect().top;
-    if (Math.abs(dy) < 1) return;
-    rowEl.style.transition = 'none';
-    rowEl.style.transform = `translateY(${dy}px)`;
-    moved.push(rowEl);
-  });
-  if (moved.length === 0) return;
-  void list.offsetHeight; // force reflow
-  requestAnimationFrame(() => {
-    for (const rowEl of moved) {
-      rowEl.style.transition = 'transform 300ms cubic-bezier(0.22, 1, 0.36, 1)';
-      rowEl.style.transform = '';
-    }
-    window.setTimeout(() => {
-      for (const rowEl of moved) rowEl.style.transition = '';
-    }, 340);
-  });
-}
-
 function counterChip(id: BoardFilter, label: string, count: number, tone: string): string {
   const active = state.boardFilter === id;
   const baseCls =
@@ -952,7 +880,7 @@ function counterChip(id: BoardFilter, label: string, count: number, tone: string
   `;
 }
 
-function setupDragAndDrop(container: HTMLElement, fx: FxOverlay): void {
+function setupDragAndDrop(container: HTMLElement, fx: BoardFxOverlay): void {
   let drag: ActiveDrag | null = null;
   const boardList = container.querySelector('#board-list') as HTMLElement | null;
 

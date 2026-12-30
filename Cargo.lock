@@ -4121,7 +4121,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-yardshift-android"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "serde",
  "serde_json",
@@ -5549,7 +5549,7 @@ dependencies = [
 
 [[package]]
 name = "yardshift"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "base64 0.22.1",
  "chrono",

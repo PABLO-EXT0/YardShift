@@ -1248,6 +1248,7 @@ pub async fn sync_pair_with_offer(
         })?;
 
     {
+        let _ = peers.save();
         let mut inner = state.lock_inner()?;
         inner.peers = peers.clone();
     }
@@ -1257,26 +1258,31 @@ pub async fn sync_pair_with_offer(
         meta.last_error = None;
     }
 
+    // Reset last_pushed_rev so the newly paired devices immediately exchange state.
+    state
+        .last_pushed_rev
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+    state.request_auto_sync();
+
     Ok(record)
 }
 
-#[tauri::command]
-pub async fn sync_now(
-    state: State<'_, AppState>,
-    peer_id: Option<String>,
+pub async fn sync_all_peers_internal(
+    state: &AppState,
+    peer_id: Option<&str>,
+    timeout_secs: u64,
 ) -> Result<SyncNowResponse, String> {
     state.refresh_peers_from_server().await;
     let (identity, local_endpoint, targets, initial_data) = {
         let inner = state.lock_inner()?;
         let meta = state.lock_sync_meta()?;
-        let targets: Vec<PeerRecord> =
-            match peer_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                Some(id) => match inner.peers.get(id) {
-                    Some(peer) => vec![peer.clone()],
-                    None => return Err(format!("Paired peer '{id}' not found.")),
-                },
-                None => inner.peers.list(),
-            };
+        let targets: Vec<PeerRecord> = match peer_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(id) => match inner.peers.get(id) {
+                Some(peer) => vec![peer.clone()],
+                None => return Err(format!("Paired peer '{id}' not found.")),
+            },
+            None => inner.peers.list(),
+        };
         (
             inner.identity.clone(),
             meta.endpoint_url.clone(),
@@ -1293,15 +1299,37 @@ pub async fn sync_now(
     let mut current_data = initial_data.clone();
     let mut summaries = Vec::new();
     let mut backed_up = false;
+    let mut any_ok = false;
+    let mut last_err: Option<String> = None;
 
     for peer in targets {
-        let (merged, summary) = client.sync_once(&peer, &current_data).await.map_err(|e| {
-            if let Ok(mut meta) = state.lock_sync_meta() {
-                meta.last_error = Some(e.to_string());
-            }
-            format!("Sync with {} failed: {e}", peer.name)
-        })?;
+        let sync_res = tokio::time::timeout(
+            Duration::from_secs(timeout_secs),
+            client.sync_once(&peer, &current_data),
+        )
+        .await;
 
+        let (merged, summary) = match sync_res {
+            Ok(Ok(pair)) => pair,
+            Ok(Err(e)) => {
+                let err_str = e.to_string();
+                if let Ok(mut meta) = state.lock_sync_meta() {
+                    meta.last_error = Some(err_str.clone());
+                }
+                last_err = Some(format!("Sync with {} failed: {err_str}", peer.name));
+                continue;
+            }
+            Err(_) => {
+                let err_str = format!("timed out after {timeout_secs}s");
+                if let Ok(mut meta) = state.lock_sync_meta() {
+                    meta.last_error = Some(err_str.clone());
+                }
+                last_err = Some(format!("Sync with {} failed: {err_str}", peer.name));
+                continue;
+            }
+        };
+
+        any_ok = true;
         if summary.changed {
             if !backed_up {
                 // Always save an automatic rolling backup before applying any remote merge.
@@ -1317,6 +1345,7 @@ pub async fn sync_now(
             let _ = inner
                 .peers
                 .touch_synced(&peer.device_id, now_rfc3339.clone());
+            let _ = inner.peers.save();
         }
         if let Ok(mut meta) = state.lock_sync_meta() {
             meta.last_synced_at = Some(now_rfc3339);
@@ -1324,6 +1353,10 @@ pub async fn sync_now(
         }
 
         summaries.push((peer.device_id, summary));
+    }
+
+    if !any_ok {
+        return Err(last_err.unwrap_or_else(|| "Sync failed.".to_string()));
     }
 
     let any_changed = summaries.iter().any(|(_, s)| s.changed);
@@ -1335,9 +1368,18 @@ pub async fn sync_now(
             inner.data = current_data.clone();
             inner.peers.clone()
         };
-        state.sync_data_to_server(current_data.clone()).await;
+        state.sync_data_to_server_quiet(current_data.clone()).await;
         state.sync_peers_to_server(latest_peers).await;
+    } else {
+        let latest_peers = state.lock_inner().ok().map(|inner| inner.peers.clone());
+        if let Some(peers) = latest_peers {
+            state.sync_peers_to_server(peers).await;
+        }
     }
+
+    state
+        .last_pushed_rev
+        .store(current_data.revision, std::sync::atomic::Ordering::Relaxed);
 
     let message = if any_changed {
         "Synced and merged remote changes (pre-sync backup saved).".to_string()
@@ -1350,6 +1392,14 @@ pub async fn sync_now(
         data: current_data,
         message,
     })
+}
+
+#[tauri::command]
+pub async fn sync_now(
+    state: State<'_, AppState>,
+    peer_id: Option<String>,
+) -> Result<SyncNowResponse, String> {
+    sync_all_peers_internal(&state, peer_id.as_deref(), 35).await
 }
 
 #[tauri::command]

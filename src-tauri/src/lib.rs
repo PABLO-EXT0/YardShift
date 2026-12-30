@@ -208,10 +208,14 @@ pub fn run() {
                                 let m = peers_app.state::<AppState>();
                                 if let Ok(mut inner) = m.lock_inner() {
                                     inner.peers = latest;
+                                    let _ = inner.peers.save();
                                 }
                                 if let Ok(mut meta) = m.lock_sync_meta() {
                                     meta.last_error = None;
                                 }
+                                m.last_pushed_rev
+                                    .store(0, std::sync::atomic::Ordering::Relaxed);
+                                m.request_auto_sync();
                                 let _ = peers_app.emit("yardshift:peers-changed", ());
                             }
                         });
@@ -226,7 +230,10 @@ pub fn run() {
                                         if latest.revision > inner.data.revision {
                                             let mut data = latest;
                                             let _ = m.persist_data(&mut data);
+                                            let rev = data.revision;
                                             inner.data = data;
+                                            m.last_pushed_rev
+                                                .store(rev, std::sync::atomic::Ordering::Relaxed);
                                             true
                                         } else {
                                             false
@@ -236,6 +243,87 @@ pub fn run() {
                                 };
                                 if changed {
                                     let _ = data_app.emit("yardshift:data-changed", ());
+                                }
+                            }
+                        });
+
+                        let auto_sync_app = app_handle.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let notify = {
+                                let m = auto_sync_app.state::<AppState>();
+                                m.auto_sync_notify.clone()
+                            };
+
+                            // Run one quiet startup sync pass after 2s when peers are paired.
+                            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                            {
+                                let m = auto_sync_app.state::<AppState>();
+                                let has_peers = m
+                                    .lock_inner()
+                                    .map(|inner| !inner.peers.list().is_empty())
+                                    .unwrap_or(false);
+                                if has_peers {
+                                    if let Ok(resp) =
+                                        crate::commands::sync_all_peers_internal(&m, None, 6).await
+                                    {
+                                        if resp.summaries.iter().any(|(_, s)| s.changed) {
+                                            let _ =
+                                                auto_sync_app.emit("yardshift:data-changed", ());
+                                        }
+                                    }
+                                }
+                            }
+
+                            loop {
+                                tokio::select! {
+                                    _ = notify.notified() => {
+                                        // Debounce rapid consecutive edits into one outbound sync.
+                                        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+                                        let m = auto_sync_app.state::<AppState>();
+                                        let (has_peers, current_rev) = m
+                                            .lock_inner()
+                                            .map(|inner| {
+                                                (!inner.peers.list().is_empty(), inner.data.revision)
+                                            })
+                                            .unwrap_or((false, 0));
+                                        if !has_peers {
+                                            continue;
+                                        }
+                                        let last_pushed = m
+                                            .last_pushed_rev
+                                            .load(std::sync::atomic::Ordering::Relaxed);
+                                        if current_rev <= last_pushed && last_pushed != 0 {
+                                            continue;
+                                        }
+                                        if let Ok(resp) =
+                                            crate::commands::sync_all_peers_internal(&m, None, 6)
+                                                .await
+                                        {
+                                            if resp.summaries.iter().any(|(_, s)| s.changed) {
+                                                let _ = auto_sync_app
+                                                    .emit("yardshift:data-changed", ());
+                                            }
+                                        }
+                                    }
+                                    _ = tokio::time::sleep(std::time::Duration::from_secs(45)) => {
+                                        let m = auto_sync_app.state::<AppState>();
+                                        let has_peers = m
+                                            .lock_inner()
+                                            .map(|inner| !inner.peers.list().is_empty())
+                                            .unwrap_or(false);
+                                        if !has_peers {
+                                            continue;
+                                        }
+                                        if let Ok(resp) =
+                                            crate::commands::sync_all_peers_internal(&m, None, 6)
+                                                .await
+                                        {
+                                            if resp.summaries.iter().any(|(_, s)| s.changed) {
+                                                let _ = auto_sync_app
+                                                    .emit("yardshift:data-changed", ());
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         });
