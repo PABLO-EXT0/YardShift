@@ -24,7 +24,7 @@ function data(rowsByDay: Record<string, AssignmentRow[]>): FleetData {
     updated_at: '',
     settings: {
       primary_tour_label: 'Solo 1',
-      priority_tour_label: 'Solo 2',
+      priority_tour_label: 'Long-haul / Sleeper',
       priority_tour_match_regex: 'Solo\\s*2',
       priority_requires_sleeper: true,
       preferred_priority_tag_or_prefix: '',
