@@ -712,6 +712,7 @@ function applyMutation(res: MutationResult, date = state.date, flashRows?: numbe
 }
 
 async function runAction<T>(fn: () => Promise<T>, label?: string): Promise<T | null> {
+  if (isTeamWeb() && (state.busy || state.loading)) return null;
   state.busy = true;
   if (label) state.savedLabel = label;
   state.error = null;
@@ -735,7 +736,7 @@ export function setView(view: ViewId): void {
   if (state.view === view) return;
   state.view = view;
   notify();
-  if (view === 'rules') {
+  if (view === 'rules' && !isTeamWeb()) {
     void doLoadBackups();
   }
 }
@@ -901,7 +902,7 @@ export async function doAddRow(
   state.selectedRowIndex = targetIdx;
   applyMutation(res, state.date, [targetIdx]);
   showToast(res.message || 'Row added', 'accent', {
-    actionLabel: 'Undo',
+    actionLabel: isTeamWeb() ? undefined : 'Undo',
     onAction: () => {
       void doUndo();
     },
@@ -939,7 +940,7 @@ export async function doDeleteRow(rowIndex: number): Promise<boolean> {
   state.lastSelectedRowIndex = null;
   applyMutation(res, state.date);
   showToast(`Removed ${rowName}`, 'default', {
-    actionLabel: 'Undo',
+    actionLabel: isTeamWeb() ? undefined : 'Undo',
     onAction: () => {
       void doUndo();
     },
@@ -968,7 +969,7 @@ export async function doSetRowsAlertMuted(rowIndices: number[], muted: boolean):
       ? 'Arrival alert restored'
       : `Restored ${count} arrival alerts`;
   showToast(res.message || fallbackMsg, 'default', {
-    actionLabel: 'Undo',
+    actionLabel: isTeamWeb() ? undefined : 'Undo',
     onAction: () => {
       void doUndo();
     },
@@ -996,7 +997,7 @@ export async function doSwapOrReplace(
   if (typeof options.sourceRow === 'number') flash.push(options.sourceRow);
   applyMutation(res, state.date, flash);
   showToast(res.message || 'Assignment updated', 'accent', {
-    actionLabel: 'Undo',
+    actionLabel: isTeamWeb() ? undefined : 'Undo',
     onAction: () => {
       void doUndo();
     },
@@ -1012,7 +1013,7 @@ export async function doAutoAssign(fillEmptyOnly = false): Promise<boolean> {
   if (!res) return false;
   applyMutation(res, state.date);
   showToast(res.message || 'Auto-assign complete', 'accent', {
-    actionLabel: 'Undo',
+    actionLabel: isTeamWeb() ? undefined : 'Undo',
     onAction: () => {
       void doUndo();
     },
@@ -1076,7 +1077,7 @@ export async function doReorderRow(fromIndex: number, toIndex: number): Promise<
   if (state.selectedRowIndex === fromIndex) state.selectedRowIndex = toIndex;
   applyMutation(res, state.date);
   showToast(`Moved row #${fromIndex + 1} → #${toIndex + 1}`, 'default', {
-    actionLabel: 'Undo',
+    actionLabel: isTeamWeb() ? undefined : 'Undo',
     onAction: () => {
       void doUndo();
     },
@@ -1092,7 +1093,7 @@ export async function doPasteSheet(mode: PasteMode, text: string): Promise<boole
   if (!res) return false;
   applyMutation(res, state.date);
   showToast(res.message || 'Sheet imported', 'accent', {
-    actionLabel: 'Undo',
+    actionLabel: isTeamWeb() ? undefined : 'Undo',
     onAction: () => {
       void doUndo();
     },
@@ -1136,7 +1137,7 @@ export async function doDeleteTruck(truckId: string): Promise<boolean> {
   state.selectedTruckIds.delete(truckId);
   applyMutation(res, state.date);
   showToast(res.message || `Removed ${truckId}`, 'default', {
-    actionLabel: 'Undo',
+    actionLabel: isTeamWeb() ? undefined : 'Undo',
     onAction: () => {
       void doUndo();
     },

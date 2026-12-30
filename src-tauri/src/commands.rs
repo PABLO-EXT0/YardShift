@@ -7,14 +7,13 @@ use yardshift_core::board::{
     DayViewResponse,
 };
 
-use chrono::NaiveDate;
 use serde::Serialize;
 use tauri::{AppHandle, State};
 use yardshift_core::{
-    can_reuse_pair, check_truck_eligibility, format_copy_trucks, format_spare_list, free_spares,
+    can_reuse_pair, check_truck_eligibility, format_copy_trucks, format_spare_list,
     import_legacy_v05_json, list_backups as core_list_backups, parse_issue_report_detailed,
     parse_sheet, plan_assignments_with_context, restore_backup as core_restore_backup,
-    spare_choices as core_spare_choices, AssignmentRow, DaySchedule, DispatchSettings, FleetData,
+    spare_choices as core_spare_choices, AssignmentRow, DispatchSettings, FleetData,
     PendingReactivation, Truck, TruckStatus,
 };
 use yardshift_sync::server::HealthResponse;

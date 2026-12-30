@@ -3542,3 +3542,7 @@ html[data-team-access="readonly"] :is(
 .ys-web-audit { max-height: 16rem; overflow: auto; }
 .ys-web-audit li { margin-bottom: .6rem; }
 .ys-team-web #tb-qr-sync { display: none; }
+
+.ys-team-web :is(#rules-backups-card, #rules-updates-card, #legacy-import-card, #ob-import-v05) { display: none; }
+.ys-team-web[data-team-access="readonly"] :is(#fleet-import-issues, #ob-add-truck, #ob-paste-fleet, #fleet-add-truck, #fleet-paste-trucks) { display: none; }
+.ys-team-web:not([data-team-access="owner"]) [data-rules-shell] :is(input, select, textarea) { opacity: .65; pointer-events: none; }

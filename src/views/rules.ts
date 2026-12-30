@@ -1,3 +1,4 @@
+import { isTeamWeb } from '../team-web-api';
 // Configurable Dispatch Rules, Preferences, Backups, Legacy Import & Updater view.
 // Persistent shell with instant auto-save and sticky Live Board Reaction preview on Alerts tab.
 
@@ -419,8 +420,8 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
       label: 'Driver Rules',
       countHtml: `<span class="rules-subnav-count tabular" id="rules-tab-count-drivers"${initialDriverRulesCount > 0 ? '' : ' hidden'}>${initialDriverRulesCount}</span>`,
     },
-    { id: 'ntfy', label: 'Phone Alerts (ntfy)' },
-    { id: 'system', label: 'Updates & Backups' },
+    ...(!isTeamWeb() ? [{ id: 'ntfy' as const, label: 'Phone Alerts (ntfy)' }] : []),
+    { id: 'system', label: isTeamWeb() ? 'Workspace' : 'Updates & Backups' },
   ];
 
   const isTab = (id: RulesTabId) => activeRulesTab === id;
@@ -431,7 +432,7 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
         <div>
           <h1 style="margin:0;font-size:24px;font-weight:700;letter-spacing:-0.025em;color:var(--text-primary);">Rules &amp; settings</h1>
           <p style="margin:5px 0 0;font-size:13px;color:var(--text-muted);">
-            Changes save automatically across alerts, dispatch defaults, driver rules, and phone notifications.
+            ${isTeamWeb() ? 'Shared dispatch rules are maintained by the workspace owner.' : 'Changes save automatically across alerts, dispatch defaults, driver rules, and phone notifications.'}
           </p>
         </div>
         <span class="badge badge-mint rules-autosave-pill" id="rules-autosave-pill" aria-live="polite">Saved</span>
@@ -645,7 +646,7 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
               ${renderUpdatesSectionHtml()}
             </section>
 
-            <section class="studio-card card">
+            <section class="studio-card card" id="rules-backups-card">
               <div style="display:flex;align-items:center;justify-content:space-between;">
                 <div>
                   <h2 class="card-title">Backups</h2>

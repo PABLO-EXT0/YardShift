@@ -340,7 +340,7 @@ async fn enroll(
         None => {
             let timestamp = now();
             let mut data = FleetData::default();
-            data.settings.retention_days = MAX_TEAM_RETENTION;
+            data.settings.retention_days = crate::team::DEFAULT_TEAM_RETENTION;
             data.revision = 1;
             data.updated_at.clone_from(&timestamp);
             normalize(&mut data)?;

@@ -21,10 +21,11 @@ function bindCopy(root: ParentNode): void {
   root.querySelector('#web-copy-code')?.addEventListener('click', async (event) => {
     const field = root.querySelector<HTMLInputElement>('#web-issued-code');
     if (!field) return;
+    const button = event.currentTarget as HTMLButtonElement;
     field.select();
     try {
       await navigator.clipboard.writeText(field.value);
-      (event.currentTarget as HTMLButtonElement | null)?.setAttribute('title', 'Copied');
+      button.textContent = 'Copied';
     } catch { /* Leave the code selected for manual copy. */ }
   });
 }
@@ -84,6 +85,7 @@ function lock(ready: boolean, error = ''): void {
   closeOverlay();
   if (!shell) return;
   shell.hidden = true;
+  document.getElementById('view-root')?.replaceChildren();
   document.getElementById('team-web-auth')?.remove();
   const gate = document.createElement('main');
   gate.id = 'team-web-auth';
@@ -163,7 +165,7 @@ export async function bootTeamWeb(appShell: HTMLElement): Promise<void> {
 export function openBrowserTeam(): void {
   if (!session?.member) return;
   const owner = session.member.role === 'owner';
-  mountOverlay(`<div class="modal-backdrop" data-close-overlay></div>
+  mountOverlay(`<div class="modal-backdrop" data-close-overlay>
     <section class="modal ys-web-admin" role="dialog" aria-modal="true" aria-labelledby="web-team-title">
       <div class="modal-header"><h2 id="web-team-title">${owner ? 'Team admin' : 'Team workspace'}</h2>
       <button class="btn" type="button" id="web-team-close">Close</button></div>
@@ -179,7 +181,7 @@ export function openBrowserTeam(): void {
         <details><summary>Recent activity</summary><ol id="web-audit-list" class="ys-web-audit"></ol></details>
         <button type="button" class="btn" id="web-logout">Sign out</button>
       </div>
-    </section>`, (root) => {
+    </section></div>`, (root) => {
     const message = root.querySelector('#web-admin-message')!;
     const report = (error: unknown) => { message.textContent = errText(error); };
     const list = root.querySelector('#web-account-list');
@@ -204,6 +206,9 @@ export function openBrowserTeam(): void {
         }
       } catch (e) { report(e); }
     };
+    root.querySelector('[data-close-overlay]')?.addEventListener('click', (event) => {
+      if (event.target === event.currentTarget) closeOverlay();
+    });
     root.querySelector('#web-team-close')?.addEventListener('click', closeOverlay);
     root.querySelector('#web-logout')?.addEventListener('click', async () => {
       try { await webRequest('logout', 'POST'); lock(true); } catch (e) { report(e); }
