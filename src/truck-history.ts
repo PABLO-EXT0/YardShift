@@ -76,7 +76,7 @@ function explicitCarryoverStart(route: string, boardDate: string): string | null
 function isTwoDayTour(row: AssignmentRow, data: FleetData): boolean {
   // A priority flag can represent other long-haul work. Only Solo 2 is guaranteed
   // to occupy two calendar days; do not extend every tour matched by the broad rule.
-  if (/\\bsolo\\s*2\\b/i.test(row.route)) return true;
+  if (/\bsolo\s*2\b/i.test(row.route)) return true;
   return Boolean(row.priority_tour && /\\bsolo\\s*2\\b/i.test(data.settings.priority_tour_label ?? ''));
 }
 
