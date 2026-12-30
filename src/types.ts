@@ -59,6 +59,11 @@ export interface AssignmentRow {
   alert_muted?: boolean;
 }
 
+export interface CarryoverRow {
+  row: AssignmentRow;
+  origin_date: string;
+}
+
 export interface DaySchedule {
   rows: AssignmentRow[];
   updated_rev: number;
@@ -90,6 +95,7 @@ export interface BoardSnapshot {
   date: string;
   data: FleetData;
   rows: AssignmentRow[];
+  carryover_rows: CarryoverRow[];
   issues: RowIssue[][];
   spares: string[];
   spare_sleepers: number;
@@ -103,6 +109,7 @@ export interface MutationResult {
   spares: string[];
   spare_sleepers: number;
   can_undo: boolean;
+  carryover_rows?: CarryoverRow[];
   message: string;
   changes?: string[];
 }

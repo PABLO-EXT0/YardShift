@@ -9,6 +9,7 @@ import type {
   AssignmentRow,
   AutoAssignInput,
   BoardSnapshot,
+  CarryoverRow,
   BulkSetTruckStatusInput,
   CopySparesInput,
   CopyTrucksInput,
@@ -225,6 +226,19 @@ function ensureDay(date: string): AssignmentRow[] {
   return previewStore.data.days[date].rows;
 }
 
+function previewCarryovers(date: string, rows: AssignmentRow[]): CarryoverRow[] {
+  const [year, month, day] = date.split('-').map(Number);
+  const previousDate = new Date(Date.UTC(year, month - 1, day - 1));
+  const origin = previousDate.toISOString().slice(0, 10);
+  const previousRows = previewStore.data.days[origin]?.rows ?? [];
+  const isSolo2 = (row: AssignmentRow): boolean => /(?:^|[^a-z0-9])solo\s*2(?:$|[^a-z0-9])/i.test(`${row.route} ${row.cycle}`);
+  const hasAnyDate = (route: string): boolean => /(?:^|[^\d/])\d{1,2}\/\d{1,2}(?!\d|\/)/.test(route);
+  return previousRows.filter((row) => isSolo2(row) && row.truck.trim() && !hasAnyDate(row.route)
+    && !rows.some((today) => today.name.trim().toLowerCase() === row.name.trim().toLowerCase()
+      && today.truck.trim().toLowerCase() === row.truck.trim().toLowerCase() && hasAnyDate(today.route)))
+    .map((row) => ({ row: cloneData(row), origin_date: origin }));
+}
+
 function matchesPriorityTour(route: string, settings: DispatchSettings): boolean {
   const raw = settings.priority_tour_match_regex.trim();
   if (!raw || !route.trim()) return false;
@@ -327,7 +341,8 @@ export function computePreviewIssues(rows: AssignmentRow[], data: FleetData): Ro
 
 function buildResult(date: string, message: string, changes?: string[]): MutationResult {
   const rows = ensureDay(date);
-  const spares = computePreviewSpares(rows, previewStore.data.fleet);
+  const carryover_rows = previewCarryovers(date, rows);
+  const spares = computePreviewSpares([...rows, ...carryover_rows.map((entry) => entry.row)], previewStore.data.fleet);
   const spareSleepers = spares.filter((id) => previewStore.data.fleet[id]?.is_sleeper).length;
   return {
     data: cloneData(previewStore.data),
@@ -411,11 +426,13 @@ export function loadPreviewData(date = todayIso()): BoardSnapshot {
     }
   }
   const rows = ensureDay(date);
-  const spares = computePreviewSpares(rows, previewStore.data.fleet);
+  const carryover_rows = previewCarryovers(date, rows);
+  const spares = computePreviewSpares([...rows, ...carryover_rows.map((entry) => entry.row)], previewStore.data.fleet);
   return {
     date,
     data: cloneData(previewStore.data),
     rows: cloneData(rows),
+    carryover_rows,
     issues: computePreviewIssues(rows, previewStore.data),
     spares,
     spare_sleepers: spares.filter((id) => previewStore.data.fleet[id]?.is_sleeper).length,
@@ -448,6 +465,7 @@ interface TauriDayViewCounts {
 interface TauriDayViewResponse {
   date: string;
   rows: AssignmentRow[];
+  carryover_rows: CarryoverRow[];
   issues: RowIssue[][];
   free_spares: string[];
   counts: TauriDayViewCounts;
@@ -496,6 +514,7 @@ async function dayViewToMutationResult(
   return {
     data: state.data,
     issues: day.issues,
+    carryover_rows: day.carryover_rows,
     spares: day.free_spares,
     spare_sleepers: day.counts.spare_sleepers,
     can_undo: day.can_undo,
@@ -514,6 +533,7 @@ async function fleetDataToMutationResult(
   return {
     data,
     issues: day.issues,
+    carryover_rows: day.carryover_rows,
     spares: day.free_spares,
     spare_sleepers: day.counts.spare_sleepers,
     can_undo: day.can_undo,
@@ -534,6 +554,7 @@ export async function getBoard(date = todayIso()): Promise<BoardSnapshot> {
       date: day.date,
       data: state.data,
       rows: day.rows,
+      carryover_rows: day.carryover_rows,
       issues: day.issues,
       spares: day.free_spares,
       spare_sleepers: day.counts.spare_sleepers,
@@ -542,11 +563,13 @@ export async function getBoard(date = todayIso()): Promise<BoardSnapshot> {
     };
   }
   const rows = ensureDay(date);
-  const spares = computePreviewSpares(rows, previewStore.data.fleet);
+  const carryover_rows = previewCarryovers(date, rows);
+  const spares = computePreviewSpares([...rows, ...carryover_rows.map((entry) => entry.row)], previewStore.data.fleet);
   return {
     date,
     data: cloneData(previewStore.data),
     rows: cloneData(rows),
+    carryover_rows,
     issues: computePreviewIssues(rows, previewStore.data),
     spares,
     spare_sleepers: spares.filter((id) => previewStore.data.fleet[id]?.is_sleeper).length,
@@ -820,7 +843,8 @@ export async function autoAssign(input: AutoAssignInput): Promise<MutationResult
   }
   pushUndo();
   const rows = ensureDay(input.date);
-  const spares = computePreviewSpares(rows, previewStore.data.fleet);
+  const carryovers = previewCarryovers(input.date, rows);
+  const spares = computePreviewSpares([...rows, ...carryovers.map((entry) => entry.row)], previewStore.data.fleet);
   let assigned = 0;
 
   for (const row of rows) {
@@ -856,7 +880,8 @@ export async function spareChoices(input: SpareChoicesInput): Promise<string[]> 
     });
   }
   const rows = ensureDay(input.date);
-  return computePreviewSpares(rows, previewStore.data.fleet);
+  const carryovers = previewCarryovers(input.date, rows);
+  return computePreviewSpares([...rows, ...carryovers.map((entry) => entry.row)], previewStore.data.fleet);
 }
 
 export async function parseAndApplySheet(input: ParseAndApplySheetInput): Promise<MutationResult> {
@@ -1172,7 +1197,8 @@ export async function copySpares(input: CopySparesInput): Promise<string> {
     return invoke<string>('copy_spares', { date: input.date });
   }
   const rows = ensureDay(input.date);
-  return computePreviewSpares(rows, previewStore.data.fleet).join('\n');
+  const carryovers = previewCarryovers(input.date, rows);
+  return computePreviewSpares([...rows, ...carryovers.map((entry) => entry.row)], previewStore.data.fleet).join('\n');
 }
 
 export async function undo(date = todayIso()): Promise<MutationResult> {
@@ -1182,6 +1208,7 @@ export async function undo(date = todayIso()): Promise<MutationResult> {
     return {
       data: state.data,
       issues: day.issues,
+      carryover_rows: day.carryover_rows,
       spares: day.free_spares,
       spare_sleepers: day.counts.spare_sleepers,
       can_undo: state.can_undo,

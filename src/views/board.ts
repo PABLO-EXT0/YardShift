@@ -561,7 +561,13 @@ function buildRowsHtml(
   filtered: ReturnType<typeof filterBoardRows>,
   counts: ReturnType<typeof computeBoardCounts>
 ): string {
-  if (filtered.length === 0) {
+  const search = state.search.trim().toLowerCase();
+  const carryovers = snap.carryover_rows
+    .filter(({ row }) => state.boardFilter !== 'unassigned'
+      && (state.boardFilter === 'all' || state.boardFilter === 'assigned' || state.boardFilter === 'priority' && row.priority_tour)
+      && (!search || `${row.name} ${row.truck} ${row.route} ${row.cycle} ${row.time}`.toLowerCase().includes(search)))
+    .map(({ row, origin_date }) => ({ row, origin_date }));
+  if (filtered.length === 0 && carryovers.length === 0) {
     return `
       <div class="empty-state">
         <div class="empty-icon">${icon('board', 20)}</div>
@@ -581,12 +587,18 @@ function buildRowsHtml(
         </div>
       </div>`;
   }
-  return filtered
-    .map(({ row, index, issues }) => {
+  const displayRows = [
+    ...carryovers.map((entry) => ({ ...entry, index: -1, issues: [], synthetic: true as const })),
+    ...filtered.map((entry) => ({ ...entry, synthetic: false as const, origin_date: '' })),
+  ];
+  return displayRows
+    .map(({ row, index, issues, synthetic, origin_date }, displayIndex) => {
       const truckId = row.truck.trim().toUpperCase();
       const truck = truckId ? snap.data.fleet[truckId] : undefined;
       const isFlash = state.swapFlashRows.has(index);
-      const carryoverLabel = getCarryoverDateLabel(row.route, snap.date);
+      const carryoverLabel = synthetic
+        ? (() => { const [, m, d] = origin_date.split('-'); return `${Number(m)}/${Number(d)}`; })()
+        : getCarryoverDateLabel(row.route, snap.date);
       const statusBadge = (() => {
         if (issues.length === 0) {
           return `<span class="badge status-badge badge-mint" title="Ready">${icon('check', 12)}<span class="badge-text">Ready</span></span>`;
@@ -600,16 +612,16 @@ function buildRowsHtml(
 
       return `
                 <div
-                  class="board-row${row.locked ? ' is-locked' : ''}${carryoverLabel ? ' row-carryover' : ''}${state.selectedRowIndices.has(index) ? ' row-selected' : ''}${isFlash ? ' is-swap-flash' : ''}"
-                  data-row-index="${index}"
+                  class="board-row${row.locked ? ' is-locked' : ''}${carryoverLabel ? ' row-carryover' : ''}${!synthetic && state.selectedRowIndices.has(index) ? ' row-selected' : ''}${isFlash ? ' is-swap-flash' : ''}"
+                  ${synthetic ? 'data-carryover-row="true"' : `data-row-index="${index}"`}
                   data-row-key="${escapeHtml(`${row.name}\u0001${row.time}\u0001${row.route}`)}"
                   role="listitem"
-                  aria-selected="${state.selectedRowIndices.has(index) ? 'true' : 'false'}"
-                  tabindex="0"
+                  aria-selected="${!synthetic && state.selectedRowIndices.has(index) ? 'true' : 'false'}"
+                  tabindex="${synthetic ? '-1' : '0'}"
                 >
                   <span class="row-index row-drag-handle" data-row-drag-handle="${index}" title="Click to select, drag to reorder row" aria-label="Select or drag to reorder row ${index + 1}">
-                    <span class="row-num">${index + 1}</span>
-                    <span class="row-grip">${icon('grip', 13)}</span>
+                    <span class="row-num">${displayIndex + 1}</span>
+                    ${synthetic ? '' : `<span class="row-grip">${icon('grip', 13)}</span>`}
                   </span>
                   <div class="driver-cell">
                     <span class="driver-avatar" aria-hidden="true">${escapeHtml(initials(row.name))}</span>
@@ -626,7 +638,7 @@ function buildRowsHtml(
                     </div>
                   </div>
                   <div class="truck-cell" data-truck-cell>
-                    <button
+                    ${synthetic ? `<span class="truck-pill${truckId ? '' : ' is-empty'}">${escapeHtml(truckId || '—')}${truck?.is_sleeper ? `<span style="font-size:10px;opacity:.78;">SLP</span>` : ''}</span>` : `<button
                       type="button"
                       class="truck-pill${truckId ? '' : ' is-empty'}"
                       data-drag-row="${index}"
@@ -638,7 +650,7 @@ function buildRowsHtml(
                       ${icon(truckId ? 'grip' : 'plus', 13)}
                       <span>${escapeHtml(truckId || 'Assign')}</span>
                       ${truck?.is_sleeper ? `<span style="font-size:10px;opacity:.78;">SLP</span>` : ''}
-                    </button>
+                    </button>`}
                   </div>
                   <span class="time-cell">${escapeHtml(row.time || '—')}</span>
                   <div class="route-cell">
@@ -654,9 +666,9 @@ function buildRowsHtml(
                   </div>
                   <div class="status-cell">${statusBadge}</div>
                   <div class="actions-cell" style="display:flex;justify-content:flex-end;gap:2px;">
-                    <button type="button" class="btn btn-ghost btn-icon btn-sm" data-row-menu="${index}" aria-label="Row actions for ${escapeHtml(row.name || `row ${index + 1}`)}" title="Quick replace &amp; actions">
+                    ${synthetic ? '' : `<button type="button" class="btn btn-ghost btn-icon btn-sm" data-row-menu="${index}" aria-label="Row actions for ${escapeHtml(row.name || `row ${displayIndex + 1}`)}" title="Quick replace &amp; actions">
                       ${icon('moreVertical', 14)}
-                    </button>
+                    </button>`}
                   </div>
                 </div>`;
     })

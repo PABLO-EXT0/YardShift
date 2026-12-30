@@ -343,6 +343,7 @@ export function computeBoardCounts(snapshot: BoardSnapshot | null): BoardCounts 
       flagged += 1;
     }
   });
+  carryover += snapshot.carryover_rows.length;
 
   return {
     total: snapshot.rows.length,
@@ -722,6 +723,7 @@ function applyMutation(res: MutationResult, date = state.date, flashRows?: numbe
     date,
     data: res.data,
     rows: dayRows,
+    carryover_rows: res.carryover_rows ?? state.snapshot?.carryover_rows ?? [],
     issues: res.issues,
     spares: res.spares.filter((id) => !assignedSet.has(id.trim().toUpperCase())),
     spare_sleepers: res.spare_sleepers,
@@ -1183,6 +1185,7 @@ export async function doUpdateSettings(
       date: state.date,
       data: res.data,
       rows: dayRows,
+      carryover_rows: res.carryover_rows ?? state.snapshot?.carryover_rows ?? [],
       issues: res.issues,
       spares: res.spares.filter((id) => !assignedSet.has(id.trim().toUpperCase())),
       spare_sleepers: res.spare_sleepers,
