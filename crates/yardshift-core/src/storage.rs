@@ -47,23 +47,38 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
     write_res
 }
 
-/// Removes scheduled days strictly older than `today - data.settings.retention_days`.
-/// Returns `true` if one or more days were pruned.
-pub fn trim_days(data: &mut FleetData, today: NaiveDate) -> bool {
-    // Populate the shared directory before removing any historical schedules.
+/// Adds names from retained schedules to the persistent driver directory.
+pub fn remember_driver_names(data: &mut FleetData) {
     // First spelling wins, with whitespace and Unicode case-insensitive keys.
     let mut names = std::collections::BTreeMap::new();
-    for name in data.driver_names.iter().map(String::as_str).chain(
-        data.days
-            .values()
-            .flat_map(|day| day.rows.iter().map(|row| row.name.as_str())),
-    ) {
+    let rule_names = data
+        .settings
+        .driver_rules
+        .iter()
+        .map(|rule| rule.driver_name.as_str());
+    let row_names = data
+        .days
+        .values()
+        .flat_map(|day| day.rows.iter().map(|row| row.name.as_str()));
+    for name in data
+        .driver_names
+        .iter()
+        .map(String::as_str)
+        .chain(rule_names)
+        .chain(row_names)
+    {
         let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
         if !name.is_empty() {
             names.entry(name.to_lowercase()).or_insert(name);
         }
     }
     data.driver_names = names.into_values().collect();
+}
+
+/// Removes scheduled days strictly older than `today - data.settings.retention_days`.
+/// Returns `true` if one or more days were pruned.
+pub fn trim_days(data: &mut FleetData, today: NaiveDate) -> bool {
+    remember_driver_names(data);
     let cutoff = today - Duration::days(data.settings.retention_days as i64);
     let before = data.days.len();
     data.days.retain(|date_str, _| {
