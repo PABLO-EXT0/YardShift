@@ -39,6 +39,12 @@ Create a new, dedicated virtual host from `deploy/team/nginx.conf.example`. Repl
 4. Open the chosen HTTPS URL and verify `/healthz` returns `yardshift-team-web-v1`. Verify the browser sees the `__Host-yardshift` cookie as Secure, HttpOnly, SameSite=Strict, and that logout clears the session. Do not use HTTP for real accounts.
 5. Before real data is loaded, have the owner create the workspace and issue test accounts to intended team members. Confirm role permissions, cross-device updates, audit attribution, code rotation/revocation, and backup restoration with fictional records.
 
+## Browser and desktop boundaries
+
+- In the browser, assignments, Solo 2 carry-over, fleet and issue import, truck history, and shared rules use the authoritative team workspace. An edit that encounters a newer revision must be reapplied after refreshing. Undo is one step, only for the person who made the current saved change, and records a new revision. History reductions and starting imports are not undoable.
+- For existing data, the owner can preview and explicitly confirm a personal YardShift FleetData or v0.5 JSON upload from **Rules → Workspace**. It works only when the team workspace is empty and applies the team's existing retention period. Preview reads the provided file on the server without saving it; the second step explicitly confirms writing it to the shared workspace. Keep fictional pilot data separate from live dispatch records. Never upload a full server workspace backup to the browser.
+- Browser users do not install updates, pair devices on a local network, or restore local desktop backups. The private site serves updates from the server; team backups/restoration are an operator task.
+
 ## Backups and rollback
 
 Back up the workspace store using the service's supported stop/snapshot procedure; preserve owner-only permissions and encrypt copies at rest. Test restoration with a copy, not the live file. Keep a dated backup before every server/data migration.
