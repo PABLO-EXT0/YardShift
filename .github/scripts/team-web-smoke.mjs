@@ -131,17 +131,21 @@ try {
   await owner.locator('#web-add-account input[name="name"]').fill('CI Manager');
   await owner.locator('#web-add-account select[name="role"]').selectOption('dispatcher');
   await owner.locator('#web-add-account button[type="submit"]').click();
-  const dispatcherCode = (await owner.locator('#web-account-code #web-issued-code').inputValue()).trim();
   const dispatcherCard = owner.locator('.ys-web-account').filter({ hasText: 'CI Manager' });
   await dispatcherCard.locator('[data-rotate]').waitFor();
+  const dispatcherCode = (await owner.locator('#web-account-code #web-issued-code').inputValue()).trim();
   const dispatcherId = await dispatcherCard.locator('[data-rotate]').getAttribute('data-rotate');
 
   await owner.locator('#web-add-account input[name="name"]').fill('CI Viewer');
   await owner.locator('#web-add-account select[name="role"]').selectOption('viewer');
   await owner.locator('#web-add-account button[type="submit"]').click();
-  const viewerCode = (await owner.locator('#web-account-code #web-issued-code').inputValue()).trim();
   const viewerCard = owner.locator('.ys-web-account').filter({ hasText: 'CI Viewer' });
   await viewerCard.locator('[data-revoke]').waitFor();
+  await owner.waitForFunction((previous) => {
+    const field = document.querySelector('#web-account-code #web-issued-code');
+    return field && field.value.trim() !== previous;
+  }, dispatcherCode);
+  const viewerCode = (await owner.locator('#web-account-code #web-issued-code').inputValue()).trim();
   const viewerId = await viewerCard.locator('[data-revoke]').getAttribute('data-revoke');
   assert.ok(dispatcherCode?.length >= 32 && viewerCode?.length >= 32, 'Issued access codes must be high entropy.');
   assert.notEqual(dispatcherCode, viewerCode, 'Different people must receive different codes.');
@@ -216,6 +220,10 @@ try {
 
   owner.once('dialog', dialog => dialog.accept());
   await dispatcherCard.locator('[data-rotate]').click();
+  await owner.waitForFunction((previous) => {
+    const field = document.querySelector('#web-account-code #web-issued-code');
+    return field && field.value.trim() !== previous;
+  }, dispatcherCode);
   const newCode = (await owner.locator('#web-account-code #web-issued-code').inputValue()).trim();
   assert.ok(newCode?.length >= 32 && newCode !== dispatcherCode, 'Rotation must issue a distinct high-entropy code.');
   const staleSession = await sameOriginJson(dispatch.page, '/web/session');
@@ -228,6 +236,7 @@ try {
   assert.equal(fresh.session.member.id, dispatcherId);
   owner.once('dialog', dialog => dialog.accept());
   await owner.locator(`.ys-web-account [data-revoke="${viewerId}"]`).click();
+  await viewerCard.waitFor({ state: 'detached' });
   assert.equal((await sameOriginJson(viewer.page, '/web/session')).body.member, null, 'Revocation must invalidate the viewer on every device.');
   const revokedLogin = await sameOriginJson(owner, '/web/login', 'POST', { code: viewerCode, device: 'revoked-code-check' });
   assert.notEqual(revokedLogin.status, 200, 'Revoked code must no longer log in.');
