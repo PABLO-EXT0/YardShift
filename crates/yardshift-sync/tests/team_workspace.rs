@@ -1,5 +1,6 @@
 use chrono::Utc;
-use std::{fs, path::PathBuf};
+use std::{fs, path::PathBuf, time::Duration};
+use tokio::{sync::oneshot, task::JoinHandle};
 use yardshift_core::{AssignmentRow, DaySchedule, FleetData};
 use yardshift_sync::{
     team::{Commit, CreateWorkspace, IdentityInput, JoinWorkspace, Role, TeamClient},
@@ -20,14 +21,31 @@ impl Drop for Scratch {
     }
 }
 
-async fn start(path: PathBuf, setup: Option<&str>) -> (TeamClient, tokio::task::JoinHandle<()>) {
+type TestServer = (TeamClient, oneshot::Sender<()>, JoinHandle<()>);
+
+async fn start(path: PathBuf, setup: Option<&str>) -> TestServer {
     let service = TeamService::open(path, setup).expect("open fixture service");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let client = TeamClient::new(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+    let (stop, shutdown) = oneshot::channel();
     let task = tokio::spawn(async move {
-        axum::serve(listener, service.router()).await.unwrap();
+        axum::serve(listener, service.router())
+            .with_graceful_shutdown(async {
+                let _ = shutdown.await;
+            })
+            .await
+            .unwrap();
     });
-    (client, task)
+    (client, stop, task)
+}
+
+async fn stop_server((client, stop, server): TestServer) {
+    drop(client);
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .expect("drain fixture server connections")
+        .unwrap();
 }
 
 fn device(name: &str, device: &str) -> IdentityInput {
@@ -41,7 +59,8 @@ fn device(name: &str, device: &str) -> IdentityInput {
 async fn two_device_shift_handoff_safe_viewer_stale_draft_and_restart() {
     let scratch = Scratch::new();
     let path = scratch.0.join("workspace.json");
-    let (client, server) = start(path.clone(), Some(SETUP)).await;
+    let fixture = start(path.clone(), Some(SETUP)).await;
+    let client = &fixture.0;
 
     let mut fictional = FleetData::empty();
     fictional.settings.ntfy_enabled = true;
@@ -240,9 +259,9 @@ async fn two_device_shift_handoff_safe_viewer_stale_draft_and_restart() {
         );
     }
 
-    server.abort();
-    let _ = server.await;
-    let (reopened, restarted) = start(path, None).await;
+    stop_server(fixture).await;
+    let restarted = start(path, None).await;
+    let reopened = &restarted.0;
     assert_eq!(
         reopened.snapshot(&phone.token).await.unwrap().revision,
         published.revision
@@ -257,5 +276,5 @@ async fn two_device_shift_handoff_safe_viewer_stale_draft_and_restart() {
         .unwrap()
         .iter()
         .any(|entry| entry.revision == published.revision));
-    restarted.abort();
+    stop_server(restarted).await;
 }
