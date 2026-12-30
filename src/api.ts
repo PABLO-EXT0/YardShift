@@ -347,6 +347,7 @@ function buildResult(date: string, message: string, changes?: string[]): Mutatio
   return {
     data: cloneData(previewStore.data),
     issues: computePreviewIssues(rows, previewStore.data),
+    carryover_rows,
     spares,
     spare_sleepers: spareSleepers,
     can_undo: previewStore.undoStack.length > 0,
