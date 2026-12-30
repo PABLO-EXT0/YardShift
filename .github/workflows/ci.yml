@@ -75,7 +75,7 @@ jobs:
       - name: Build the packages
         run: npx tauri build --ci --bundles deb,appimage
 
-      - name: Check first launch and highway motion in the packaged Linux app
+      - name: Check first launch in the packaged Linux app
         run: |
           xvfb-run -a -s "-screen 0 1440x960x24" dbus-run-session -- \
             bash tests/appimage_smoke.sh target/release/bundle/appimage/*.AppImage

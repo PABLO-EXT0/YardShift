@@ -10,9 +10,6 @@ export function renderOnboarding(container: HTMLElement): void {
 
   container.innerHTML = `
     <section class="panel" style="max-width:780px;margin:24px auto;">
-      <div class="canyon-hero" aria-hidden="true" style="height:clamp(120px,20vh,188px)">
-        <canvas id="welcome-road" class="canyon-canvas"></canvas>
-      </div>
       <div class="empty-state" style="padding:20px 28px;">
         <div class="empty-icon" style="width:52px;height:52px;color:var(--accent);">
           ${icon('logo', 28)}
