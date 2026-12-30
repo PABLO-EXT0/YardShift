@@ -9,6 +9,7 @@ use yardshift_core::AssignmentRow;
 
 const DEFAULT_NTFY: &str = "https://ntfy.sh";
 const DUE_WINDOW_MINUTES: i64 = 5;
+const DUE_BATCH_SIZE: usize = 32;
 const TITLE: &str = "Arrival reminder";
 const BODY: &str = "An arrival is due soon. Open YardShift to see the schedule.";
 const TEST_BODY: &str = "This is a YardShift test alert.";
@@ -404,6 +405,9 @@ fn due_for(
                     timezone: p.timezone,
                     lead_minutes: p.lead_minutes,
                 });
+                if due.len() == DUE_BATCH_SIZE {
+                    return due;
+                }
             }
         }
     }
@@ -438,6 +442,7 @@ async fn claim_due(
         .users
         .iter()
         .flat_map(|(id, account)| due_for(id, &account.notifications, &current.snapshot.data, now))
+        .take(DUE_BATCH_SIZE)
         .collect::<Vec<_>>();
     if deliveries.is_empty() {
         return Ok(deliveries);

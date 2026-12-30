@@ -68,7 +68,8 @@ private service environment and restart YardShift. The destination must be an HT
 (no path or credentials); browsers cannot change it. Protected topics requiring ntfy credentials
 are not supported in this pilot. On a public server, use private, long random topic names. Do
 not share them or include identifiers in them. ntfy receives topic and delivery timing, but
-not driver names, truck numbers, routes, or scheduled times in the message.
+not driver names, truck numbers, routes, or scheduled times in the message. YardShift asks ntfy
+not to cache reminders, so a phone that is offline when a reminder is sent may miss it.
 
 The server checks for due reminders even with every browser closed. After a restart it
 picks up due reminders up to five minutes late, provided it has not already claimed them.
