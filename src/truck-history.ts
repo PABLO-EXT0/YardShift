@@ -105,7 +105,7 @@ export function buildTruckHistory(data: FleetData, truckQuery: string): TruckHis
         origin,
         normalize(entry.truck),
         normalize(entry.driver),
-        normalize(entry.route),
+        routeIdentity(entry.route),
         normalize(entry.time),
       ].join('|');
       if (!found.has(key)) found.set(key, entry);
