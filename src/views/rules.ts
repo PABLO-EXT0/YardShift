@@ -622,6 +622,18 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
               </div>
             </section>
 
+            <section class="studio-card card">
+              <div>
+                <h2 class="card-title">Assignment history retention</h2>
+                <p class="card-desc">Keep schedule days for truck-history searches. Increasing this setting only affects data that still exists; it cannot restore days already pruned.</p>
+              </div>
+              <label class="field" style="max-width:260px;">
+                <span class="field-label">Keep assignment history (days)</span>
+                <input class="input tabular" id="history-retention-days" type="number" min="1" max="3650" step="1" value="${s.retention_days}" />
+                <span class="field-hint">Choose 365 for about a year. Existing personal settings are preserved until you change this.</span>
+              </label>
+            </section>
+
             <section class="studio-card card" id="rules-updates-card">
               ${renderUpdatesSectionHtml()}
             </section>
@@ -1179,6 +1191,15 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
   shell.querySelector('#btn-ntfy-test')?.addEventListener('click', () => {
     const n = readNtfy();
     void doTestNtfy(n.ntfy_server_url, n.ntfy_topic, n.ntfy_priority);
+  });
+
+  // Assignment history retention (1 to 3650 days; no recovery of already-pruned days).
+  shell.querySelector<HTMLInputElement>('#history-retention-days')?.addEventListener('change', (e) => {
+    const input = e.target as HTMLInputElement;
+    const parsed = Number(input.value);
+    const days = Number.isFinite(parsed) ? Math.min(3650, Math.max(1, Math.trunc(parsed))) : currentSettings().retention_days;
+    input.value = String(days);
+    void saveNow({ retention_days: days });
   });
 
   // Reduce motion toggle
