@@ -12,7 +12,7 @@ This is a private pilot deployment guide. It does not publish the service, creat
 
 ## Install the CI artifact
 
-Download the `yardshift-web-pilot-linux-amd64` artifact from the successful GitHub Actions run. Verify its provided SHA-256 file before extracting. The archive contains `yardshift-team-server`, the `web/` static bundle, and copies of the service/proxy examples.
+Download the `yardshift-web-pilot-linux-amd64` artifact from the successful GitHub Actions run. Verify its provided SHA-256 file before extracting. The archive contains `yardshift-team-server`, the `web/` static bundle, and copies of the service/proxy examples. The binary is built on Ubuntu 22.04 x86-64; verify the VPS has a compatible glibc/runtime before replacing any service binary. Do not copy this artifact to an ARM VPS.
 
 Install the binary in a versioned directory, for example `/opt/yardshift-web/releases/<build-id>/yardshift-team-server`, and the matching static bundle in that same versioned release directory. Point a `current` symlink at the chosen release. Keep the previous release intact for rollback. Do not deploy a failed or unreviewed CI artifact.
 
