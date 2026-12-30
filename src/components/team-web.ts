@@ -219,6 +219,7 @@ export function openBrowserTeam(): void {
       const button = form.querySelector('button')!;
       button.disabled = true;
       message.textContent = '';
+      if (code) code.replaceChildren();
       try {
         showCode(await webRequest('admin', 'POST', Object.fromEntries(new FormData(form))));
         form.reset();
@@ -234,6 +235,7 @@ export function openBrowserTeam(): void {
       if (!window.confirm(rotate ? 'Replace this access code and sign this teammate out on all devices?' : 'Remove this teammate’s access on all devices?')) return;
       button.disabled = true;
       message.textContent = '';
+      if (code) code.replaceChildren();
       try {
         if (rotate) showCode(await webRequest('admin/' + encodeURIComponent(id) + '/rotate', 'POST'));
         else {
