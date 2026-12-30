@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 22571)
-Total output lines: 2125
-
 // Modals, popovers, and context menus for YardShift (zero emojis).
 
 import jsQR from 'jsqr';
@@ -983,7 +980,234 @@ export function openTruckModal(existing?: Truck): void {
       const fd = new FormData(form);
       const id = String(fd.get('id') ?? '').trim().toUpperCase();
       if (!id) return;
-      cons…2571 tokens truncated…="menuitem" data-act="edit">${icon('edit', 14)} Edit row</button>
+      const tags = String(fd.get('tags') ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const truck: Truck = {
+        id,
+        make: String(fd.get('make') ?? '').trim(),
+        is_sleeper: (form.querySelector('input[name="is_sleeper"]') as HTMLInputElement).checked,
+        tags,
+        status: String(fd.get('status') ?? 'Active') as TruckStatus,
+        flagged: (form.querySelector('input[name="flagged"]') as HTMLInputElement).checked,
+        note: String(fd.get('note') ?? '').trim(),
+        pinned_status: (form.querySelector('input[name="pinned_status"]') as HTMLInputElement).checked,
+        updated_rev: t.updated_rev,
+      };
+      const ok = await doUpsertTruck(truck);
+      if (ok) closeOverlay();
+    });
+    const focusEl = form.querySelector(isEdit ? 'input[name="make"]' : 'input[name="id"]') as HTMLInputElement;
+    focusEl?.focus();
+  });
+}
+
+// ── 5. Bulk Paste Trucks Modal ───────────────────────────────────────────────
+
+export function openBulkPasteTrucksModal(): void {
+  const html = `
+    <div class="modal-backdrop" data-close-backdrop>
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="bulk-trucks-title">
+        ${modalHeaderHtml({
+          id: 'bulk-trucks-title',
+          title: 'Paste fleet trucks',
+          subtitle: 'Add or update multiple fleet units in one step.',
+          iconName: 'paste',
+        })}
+        <form id="bulk-trucks-form">
+          <div class="modal-body">
+            <label class="field">
+              <span class="field-label">One truck per line (ID, optional Make, optional sleeper)</span>
+              <textarea class="textarea" name="text" rows="8" placeholder="TRK-101, Kenworth&#10;TRK-102, Freightliner&#10;PRI-201, Volvo, sleeper"></textarea>
+              <span class="field-hint">Accepts comma or tab-separated values. Existing IDs are updated cleanly.</span>
+            </label>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-ghost" data-close-modal>Cancel</button>
+            <button type="submit" class="btn btn-primary">${icon('plus', 14)} Add trucks</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+
+  mountOverlay(html, (root) => {
+    root.querySelector('[data-close-backdrop]')?.addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) closeOverlay();
+    });
+    root.querySelectorAll('[data-close-modal]').forEach((btn) =>
+      btn.addEventListener('click', () => closeOverlay())
+    );
+    const textarea = root.querySelector('textarea[name="text"]') as HTMLTextAreaElement;
+    root.querySelector('#bulk-trucks-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const lines = textarea.value
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      if (lines.length === 0) {
+        textarea.focus();
+        return;
+      }
+      let saved = 0;
+      for (const line of lines) {
+        const parts = line.split(/[\t,]+/).map((p) => p.trim());
+        const id = (parts[0] ?? '').toUpperCase();
+        if (!id) continue;
+        const make = parts[1] ?? '';
+        const isSleeper =
+          (parts[2] ?? '').toLowerCase().includes('sleep') ||
+          id.startsWith('PRI') ||
+          line.toLowerCase().includes('sleeper');
+        const ok = await doUpsertTruck({
+          id,
+          make,
+          is_sleeper: isSleeper,
+          tags: isSleeper ? ['sleeper'] : [],
+          status: 'Active',
+          flagged: false,
+          note: '',
+          updated_rev: state.snapshot?.data.revision ?? 0,
+        });
+        if (ok) saved += 1;
+      }
+      showToast(`Added ${saved} truck${saved === 1 ? '' : 's'}`, 'accent');
+      closeOverlay();
+    });
+    textarea.focus();
+  });
+}
+
+// ── 6. Confirm Exception Modal ───────────────────────────────────────────────
+
+export function openConfirmExceptionModal(options: {
+  rowIndex: number;
+  title?: string;
+  message: string;
+  onConfirm: () => Promise<void> | void;
+}): void {
+  const html = `
+    <div class="modal-backdrop" data-close-backdrop>
+      <div class="modal" style="max-width:440px;" role="dialog" aria-modal="true" aria-labelledby="exc-modal-title">
+        ${modalHeaderHtml({
+          id: 'exc-modal-title',
+          title: escapeHtml(options.title ?? 'Confirm dispatch exception'),
+          subtitle: 'Records an exception stamp on this row until it changes.',
+          iconName: 'alert',
+          tone: 'amber',
+        })}
+        <div class="modal-body">
+          <div style="display:flex;gap:12px;align-items:flex-start;">
+            <span style="color:var(--amber-warn);margin-top:2px;">${icon('alert', 18)}</span>
+            <p style="margin:0;color:var(--text-secondary);font-size:13px;">${escapeHtml(options.message)}</p>
+          </div>
+          <p class="field-hint" style="margin:0;">Confirming records an exception stamp on this row until it changes.</p>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal>Cancel</button>
+          <button type="button" class="btn btn-primary" id="btn-confirm-exc">${icon('check', 14)} Confirm exception</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  mountOverlay(html, (root) => {
+    root.querySelector('[data-close-backdrop]')?.addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) closeOverlay();
+    });
+    root.querySelectorAll('[data-close-modal]').forEach((btn) =>
+      btn.addEventListener('click', () => closeOverlay())
+    );
+    root.querySelector('#btn-confirm-exc')?.addEventListener('click', async () => {
+      await options.onConfirm();
+      closeOverlay();
+    });
+  });
+}
+
+// ── 7. 14-day Calendar Popover ───────────────────────────────────────────────
+
+export function openCalendarPopover(anchor: HTMLElement): void {
+  const rect = anchor.getBoundingClientRect();
+  const days = getCalendarWindow(state.date, 14);
+  const top = Math.min(window.innerHeight - 210, rect.bottom + 8);
+  const left = Math.max(12, Math.min(window.innerWidth - 292, rect.left));
+
+  const html = `
+    <div style="position:fixed;inset:0;z-index:390;" data-close-cal></div>
+    <div class="menu-popover" style="top:${top}px;left:${left}px;width:280px;padding:12px;" role="dialog" aria-label="Choose schedule date">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+        <button type="button" class="btn btn-ghost btn-icon btn-sm" data-shift="-7" aria-label="Previous week">${icon('chevronLeft', 14)}</button>
+        <span style="font-size:13px;font-weight:600;">14-day picker</span>
+        <button type="button" class="btn btn-ghost btn-icon btn-sm" data-shift="7" aria-label="Next week">${icon('chevronRight', 14)}</button>
+      </div>
+      <div class="calendar-grid">
+        ${days
+          .map(
+            (d) => `
+          <button
+            type="button"
+            class="calendar-day${d.iso === state.date ? ' is-selected' : ''}"
+            data-pick-date="${d.iso}"
+            title="${d.iso}${d.isToday ? ' (Today)' : ''}"
+            style="${d.isToday && d.iso !== state.date ? 'box-shadow:inset 0 0 0 1px var(--accent);color:var(--text-primary);' : ''}"
+          >
+            <div style="font-size:9px;line-height:1;opacity:.75;">${d.dayLabel}</div>
+            <div style="font-size:12px;line-height:1.2;">${d.dateNum}</div>
+          </button>`
+          )
+          .join('')}
+      </div>
+    </div>
+  `;
+
+  mountOverlay(html, (root) => {
+    root.querySelector('[data-close-cal]')?.addEventListener('click', () => closeOverlay());
+    root.querySelectorAll('[data-pick-date]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const iso = (btn as HTMLElement).dataset.pickDate!;
+        closeOverlay();
+        void changeDate(iso);
+      });
+    });
+    root.querySelectorAll('[data-shift]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const delta = Number((btn as HTMLElement).dataset.shift ?? 0);
+        await stepDate(delta);
+        openCalendarPopover(anchor);
+      });
+    });
+  });
+}
+
+// ── 8. Quick Replace Right-click / ⋮ Context Menu ────────────────────────────
+
+export function openQuickReplaceMenu(x: number, y: number, rowIndex: number): void {
+  const snap = state.snapshot;
+  const row = snap?.rows[rowIndex];
+  if (!snap || !row) return;
+
+  const ranked = rankEligibleSpares(snap, row).slice(0, 6);
+  const issues = snap.issues[rowIndex] ?? [];
+  const hasUnconfirmedIssue = issues.some((i) => i.severity === 'Error' || i.severity === 'Warning');
+  const multiSelected =
+    state.selectedRowIndices.size > 1 && state.selectedRowIndices.has(rowIndex);
+  const selectedCount = state.selectedRowIndices.size;
+
+  const menuW = 248;
+  const estH = 310 + ranked.length * 34 + (multiSelected ? 68 : 0);
+  const left = Math.max(8, Math.min(window.innerWidth - menuW - 8, x));
+  const top = Math.max(8, Math.min(window.innerHeight - estH - 8, y));
+
+  const html = `
+    <div style="position:fixed;inset:0;z-index:390;" data-close-menu></div>
+    <div class="menu-popover" style="top:${top}px;left:${left}px;width:${menuW}px;" role="menu">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px 6px;border-bottom:1px solid rgba(125,211,252,0.1);margin-bottom:4px;">
+        <span style="font-size:11.5px;font-weight:700;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(row.name || `Row ${rowIndex + 1}`)}</span>
+        ${row.truck ? `<span class="mono" style="font-size:10.5px;font-weight:600;color:var(--accent);flex-shrink:0;">${escapeHtml(row.truck)}</span>` : `<span style="font-size:10.5px;color:var(--text-muted);flex-shrink:0;">Unassigned</span>`}
+      </div>
+      <button type="button" class="menu-item" role="menuitem" data-act="edit">${icon('edit', 14)} Edit row</button>
       <button type="button" class="menu-item" role="menuitem" data-act="force-assign">${icon('truck', 14)} Pick / force-assign truck</button>
       <button type="button" class="menu-item" role="menuitem" data-act="up"${rowIndex <= 0 ? ' disabled' : ''}>${icon('arrowUp', 14)} Move up <span style="margin-left:auto;color:var(--text-muted);">&uarr;</span></button>
       <button type="button" class="menu-item" role="menuitem" data-act="down"${rowIndex >= (snap?.rows.length ?? 0) - 1 ? ' disabled' : ''}>${icon('arrowDown', 14)} Move down <span style="margin-left:auto;color:var(--text-muted);">&darr;</span></button>
