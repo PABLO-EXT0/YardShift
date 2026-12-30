@@ -88,7 +88,6 @@ pub(in crate::team_service) fn migrate(workspace: &mut Workspace) {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
