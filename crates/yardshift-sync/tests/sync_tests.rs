@@ -20,6 +20,7 @@ fn sample_truck(id: &str, make: &str, rev: u64) -> Truck {
         tags: vec![],
         status: TruckStatus::Active,
         flagged: false,
+        pinned_status: false,
         note: String::new(),
         updated_rev: rev,
     }
@@ -35,6 +36,7 @@ fn sample_row(name: &str, truck: &str) -> AssignmentRow {
         priority_tour: false,
         locked: false,
         exception_stamp: String::new(),
+        alert_muted: false,
     }
 }
 

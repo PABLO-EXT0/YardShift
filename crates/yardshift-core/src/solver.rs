@@ -1,4 +1,8 @@
-use crate::model::{normalize_key, AssignmentRow, DispatchSettings, Truck, TruckStatus};
+use crate::model::{
+    carryover_date_label, normalize_key, AssignmentRow, DispatchSettings, Truck, TruckStatus,
+    DEFAULT_ALERT_SEVERITY_ORDER,
+};
+use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
@@ -201,6 +205,65 @@ impl MinCostFlow {
     }
 }
 
+/// Parses time strings such as `04:30`, `4:30 AM`, `19:00:00`, `11:15pm` into minutes since midnight (`0..1440`).
+fn parse_time_minutes(time: &str) -> Option<u32> {
+    let trimmed = time.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    let (core, meridiem) = if let Some(rest) = lower.strip_suffix("am") {
+        (rest.trim_end(), Some(false))
+    } else if let Some(rest) = lower.strip_suffix("pm") {
+        (rest.trim_end(), Some(true))
+    } else {
+        (lower.as_str(), None)
+    };
+
+    let mut parts = core.split(':');
+    let h_str = parts.next()?;
+    let m_str = parts.next()?;
+    if let Some(s_str) = parts.next() {
+        if s_str.len() != 2 || !s_str.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let s: u32 = s_str.parse().ok()?;
+        if s >= 60 {
+            return None;
+        }
+    }
+    if parts.next().is_some() {
+        return None;
+    }
+
+    if !(1..=2).contains(&h_str.len()) || !h_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if m_str.len() != 2 || !m_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+
+    let h: u32 = h_str.parse().ok()?;
+    let m: u32 = m_str.parse().ok()?;
+    if m >= 60 {
+        return None;
+    }
+
+    let hour = if let Some(is_pm) = meridiem {
+        if !(1..=12).contains(&h) {
+            return None;
+        }
+        (h % 12) + if is_pm { 12 } else { 0 }
+    } else if h < 24 {
+        h
+    } else {
+        return None;
+    };
+
+    Some(hour * 60 + m)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn solve_pass(
     out: &mut [AssignmentRow],
@@ -208,8 +271,9 @@ fn solve_pass(
     fleet: &BTreeMap<String, Truck>,
     available: &[String],
     sleeper_slots: usize,
-    prior: &HashMap<String, String>,
+    prior: &HashMap<String, (String, usize)>,
     keep_for_standard: &HashSet<String>,
+    yesterday_evening_trucks: &HashSet<String>,
     settings: &DispatchSettings,
 ) {
     if candidate_indices.is_empty() || available.is_empty() {
@@ -272,13 +336,41 @@ fn solve_pass(
                 }
             }
 
-            if prior.get(&name_key).map(String::as_str) == Some(truck_id.as_str()) {
-                cost -= 100_000;
+            if let Some((prev_id, days_ago)) = prior.get(&name_key) {
+                if prev_id == truck_id {
+                    let bonus = if !row.priority_tour {
+                        match *days_ago {
+                            0 => 180_000,
+                            1 => 140_000,
+                            _ => 110_000,
+                        }
+                    } else {
+                        match *days_ago {
+                            0 => 120_000,
+                            1 => 90_000,
+                            _ => 70_000,
+                        }
+                    };
+                    cost -= bonus;
+                }
             }
 
             if let Some(r) = rule {
                 if r.normalized_preferred_unit().as_deref() == Some(truck_id.as_str()) {
                     cost -= 2_000_000 + (r.priority_rank.clamp(-1_000, 1_000) as i64) * 500_000;
+                }
+            }
+
+            if yesterday_evening_trucks.contains(truck_id) {
+                if let Some(mins) = parse_time_minutes(&row.time) {
+                    if mins < 12 * 60 {
+                        // Prefer rested units for morning departures while keeping evening units
+                        // available as a fallback below driver_priority_cost and preferred_unit.
+                        cost += 350_000;
+                    } else {
+                        // Gently steer yesterday's late trucks toward afternoon/evening tours.
+                        cost -= 15_000;
+                    }
                 }
             }
 
@@ -310,13 +402,36 @@ pub fn plan_assignments(
     settings: &DispatchSettings,
     fill_gaps: bool,
 ) -> Vec<AssignmentRow> {
+    plan_assignments_with_context(rows, fleet, &[yesterday_rows], settings, fill_gaps, None)
+}
+
+/// Like [`plan_assignments`], with multi-day recency context (`recent_days[0]` is yesterday,
+/// `recent_days[1]` is 2 days ago, etc.) and optional `board_date` for carry-over protection.
+pub fn plan_assignments_with_context(
+    rows: &[AssignmentRow],
+    fleet: &BTreeMap<String, Truck>,
+    recent_days: &[&[AssignmentRow]],
+    settings: &DispatchSettings,
+    fill_gaps: bool,
+    board_date: Option<NaiveDate>,
+) -> Vec<AssignmentRow> {
     let mut out = rows.to_vec();
+
+    let is_carryover = |r: &AssignmentRow| {
+        !r.truck.trim().is_empty()
+            && board_date
+                .and_then(|d| carryover_date_label(&r.route, d))
+                .is_some()
+    };
 
     let todo_indices: Vec<usize> = out
         .iter()
         .enumerate()
         .filter(|(_, r)| {
-            !r.name.trim().is_empty() && !r.locked && (!fill_gaps || r.truck.trim().is_empty())
+            !r.name.trim().is_empty()
+                && !r.locked
+                && !is_carryover(r)
+                && (!fill_gaps || r.truck.trim().is_empty())
         })
         .map(|(i, _)| i)
         .collect();
@@ -325,16 +440,79 @@ pub fn plan_assignments(
         out[idx].truck.clear();
     }
 
-    let prior: HashMap<String, String> = yesterday_rows
-        .iter()
-        .filter(|r| !r.name.trim().is_empty() && !r.truck.trim().is_empty())
-        .map(|r| (normalize_key(&r.name), r.truck.trim().to_uppercase()))
+    let mut prior_raw: HashMap<String, (String, usize, bool)> = HashMap::new();
+    for (days_ago, day_rows) in recent_days.iter().enumerate() {
+        let day_date = board_date.map(|d| d - chrono::Duration::days((days_ago + 1) as i64));
+        for r in *day_rows {
+            if r.name.trim().is_empty() || r.truck.trim().is_empty() {
+                continue;
+            }
+            let name_key = normalize_key(&r.name);
+            let truck_id = r.truck.trim().to_uppercase();
+            let row_is_carryover = day_date
+                .and_then(|d| carryover_date_label(&r.route, d))
+                .is_some();
+            match prior_raw.get(&name_key) {
+                None => {
+                    prior_raw.insert(name_key, (truck_id, days_ago, row_is_carryover));
+                }
+                Some((_, existing_days, existing_carry))
+                    if *existing_days == days_ago && *existing_carry && !row_is_carryover =>
+                {
+                    prior_raw.insert(name_key, (truck_id, days_ago, false));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let prior: HashMap<String, (String, usize)> = prior_raw
+        .into_iter()
+        .map(|(k, (id, days_ago, _))| (k, (id, days_ago)))
         .collect();
+
+    let mut yesterday_evening_trucks: HashSet<String> = HashSet::new();
+    if let Some(yesterday_rows) = recent_days.first() {
+        let yesterday_date = board_date.map(|d| d - chrono::Duration::days(1));
+        let mut timed_rows: Vec<(u32, usize, String)> = Vec::new();
+        for (idx, r) in yesterday_rows.iter().enumerate() {
+            if r.name.trim().is_empty() || r.truck.trim().is_empty() {
+                continue;
+            }
+            let row_is_carryover = yesterday_date
+                .and_then(|d| carryover_date_label(&r.route, d))
+                .is_some();
+            if row_is_carryover {
+                continue;
+            }
+            let Some(mins) = parse_time_minutes(&r.time) else {
+                continue;
+            };
+            let truck_id = r.truck.trim().to_uppercase();
+            if mins >= 17 * 60 {
+                yesterday_evening_trucks.insert(truck_id.clone());
+            }
+            timed_rows.push((mins, idx, truck_id));
+        }
+        if timed_rows.len() >= 6 {
+            let mut late_candidates: Vec<(u32, usize, String)> = timed_rows
+                .into_iter()
+                .filter(|(mins, _, _)| *mins >= 15 * 60)
+                .collect();
+            late_candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+            for (_, _, truck_id) in late_candidates.into_iter().take(3) {
+                yesterday_evening_trucks.insert(truck_id);
+            }
+        }
+    }
 
     let standard_prior: HashSet<String> = todo_indices
         .iter()
         .filter(|&&i| !out[i].priority_tour)
-        .filter_map(|&i| prior.get(&normalize_key(&out[i].name)).cloned())
+        .filter_map(|&i| {
+            let (id, days_ago) = prior.get(&normalize_key(&out[i].name))?;
+            (*days_ago <= 2).then(|| id.clone())
+        })
         .collect();
 
     for is_priority in [true, false] {
@@ -381,11 +559,41 @@ pub fn plan_assignments(
             sleeper_slots,
             &prior,
             keep,
+            &yesterday_evening_trucks,
             settings,
         );
     }
 
     out
+}
+
+fn canonical_alert_code(code: &str) -> &str {
+    match code {
+        "duplicate_outside_window" | "duplicate_time_unknown" => "duplicate_truck",
+        "rule_no_sleeper_primary" => "rule_day_cab_only",
+        other => other,
+    }
+}
+
+/// Returns the severity rank for an alert code using `settings.alert_severity_order`
+/// first, then falling back to [`DEFAULT_ALERT_SEVERITY_ORDER`]. Lower is higher severity.
+pub fn alert_rank(code: &str, settings: &DispatchSettings) -> usize {
+    let lower = code.trim().to_lowercase();
+    let canon = canonical_alert_code(&lower);
+    if !settings.alert_severity_order.is_empty() {
+        if let Some(pos) = settings.alert_severity_order.iter().position(|c| {
+            let entry = c.trim().to_lowercase();
+            entry == lower || entry == canon
+        }) {
+            return pos;
+        }
+    }
+    let offset = settings.alert_severity_order.len();
+    DEFAULT_ALERT_SEVERITY_ORDER
+        .iter()
+        .position(|&c| c == lower || c == canon)
+        .map(|pos| offset + pos)
+        .unwrap_or(usize::MAX)
 }
 
 /// Validates every row and returns structured issues indexed identically to `rows`.
@@ -394,11 +602,28 @@ pub fn validate_issues(
     fleet: &BTreeMap<String, Truck>,
     settings: &DispatchSettings,
 ) -> Vec<Vec<RowIssue>> {
+    validate_issues_for_date(rows, fleet, settings, None)
+}
+
+/// Validates every row with an optional `board_date` to detect carry-over duplicate conflicts.
+pub fn validate_issues_for_date(
+    rows: &[AssignmentRow],
+    fleet: &BTreeMap<String, Truck>,
+    settings: &DispatchSettings,
+    board_date: Option<NaiveDate>,
+) -> Vec<Vec<RowIssue>> {
     let mut used: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut carryover_rows: HashSet<usize> = HashSet::new();
     for (idx, r) in rows.iter().enumerate() {
         let t = r.truck.trim().to_uppercase();
         if !t.is_empty() {
             used.entry(t).or_default().push(idx);
+            if board_date
+                .and_then(|d| carryover_date_label(&r.route, d))
+                .is_some()
+            {
+                carryover_rows.insert(idx);
+            }
         }
     }
 
@@ -452,8 +677,23 @@ pub fn validate_issues(
             }
         }
 
+        let retain_visible = |flags: &mut Vec<RowIssue>| {
+            if !settings.hidden_issue_codes.is_empty() {
+                flags.retain(|f| {
+                    let lower = f.code.trim().to_lowercase();
+                    let canon = canonical_alert_code(&lower);
+                    !settings.hidden_issue_codes.iter().any(|h| {
+                        let hl = h.trim().to_lowercase();
+                        hl == lower || hl == canon
+                    })
+                });
+            }
+            flags.sort_by_key(|f| alert_rank(&f.code, settings));
+        };
+
         if truck_id.is_empty() {
             flags.push(RowIssue::warning("unassigned", "Unassigned"));
+            retain_visible(&mut flags);
             result.push(flags);
             continue;
         }
@@ -474,23 +714,30 @@ pub fn validate_issues(
 
         if let Some(indices) = used.get(&truck_id) {
             if indices.len() > 1 {
-                let reuse_ok = indices.len() == 2
-                    && can_reuse_pair(&rows[indices[0]], &rows[indices[1]], settings);
-                if reuse_ok {
-                    flags.push(RowIssue::warning(
-                        "duplicate_reuse_ok",
-                        "Duplicate • verify return",
-                    ));
-                } else if indices.iter().all(|&i| rows[i].parsed_hour().is_some()) {
+                if indices.iter().any(|idx| carryover_rows.contains(idx)) {
                     flags.push(RowIssue::error(
-                        "duplicate_outside_window",
-                        "Duplicate outside window",
+                        "duplicate_carryover",
+                        "Truck still out on carry-over tour",
                     ));
                 } else {
-                    flags.push(RowIssue::error(
-                        "duplicate_time_unknown",
-                        "Duplicate • time unknown",
-                    ));
+                    let reuse_ok = indices.len() == 2
+                        && can_reuse_pair(&rows[indices[0]], &rows[indices[1]], settings);
+                    if reuse_ok {
+                        flags.push(RowIssue::warning(
+                            "duplicate_reuse_ok",
+                            "Duplicate • verify return",
+                        ));
+                    } else if indices.iter().all(|&i| rows[i].parsed_hour().is_some()) {
+                        flags.push(RowIssue::error(
+                            "duplicate_outside_window",
+                            "Duplicate outside window",
+                        ));
+                    } else {
+                        flags.push(RowIssue::error(
+                            "duplicate_time_unknown",
+                            "Duplicate • time unknown",
+                        ));
+                    }
                 }
             }
         }
@@ -513,6 +760,7 @@ pub fn validate_issues(
             }
         }
 
+        retain_visible(&mut flags);
         result.push(flags);
     }
 

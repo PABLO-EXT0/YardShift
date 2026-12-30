@@ -19,15 +19,17 @@ pub enum CoreError {
 
 pub use io_formats::{
     format_copy_trucks, format_spare_list, import_legacy_v05_json, parse_issue_report,
-    parse_issue_report_with_options, parse_sheet, PasteMode, PendingReactivation,
+    parse_issue_report_detailed, parse_issue_report_with_options, parse_sheet, IssueReportCounts,
+    PasteMode, PendingReactivation,
 };
 pub use model::{
-    normalize_key, AssignmentRow, DaySchedule, DispatchSettings, DriverRule, FleetData, Truck,
-    TruckStatus, SCHEMA_VERSION,
+    carryover_date_label, normalize_key, AssignmentRow, DaySchedule, DispatchSettings, DriverRule,
+    FleetData, Truck, TruckStatus, SCHEMA_VERSION,
 };
 pub use solver::{
-    can_reuse_pair, check_truck_eligibility, free_spares, plan_assignments, spare_choices,
-    validate_issues, IssueSeverity, RowIssue,
+    can_reuse_pair, check_truck_eligibility, free_spares, plan_assignments,
+    plan_assignments_with_context, spare_choices, validate_issues, validate_issues_for_date,
+    IssueSeverity, RowIssue,
 };
 pub use storage::{
     list_backups, load_fleet_data, restore_backup, save_with_backup, trim_days, write_atomic,

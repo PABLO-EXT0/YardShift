@@ -1,16 +1,23 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  DEFAULT_ALERT_ORDER,
   addAssignmentRow,
+  computePreviewIssues,
   deleteAssignmentRow,
   encodeCompactPairingOffer,
+  getAlertColor,
+  getAlertRank,
   getBoard,
   loadPreviewData,
   parsePairingPayload,
+  setRowsAlertMuted,
+  swapOrReplace,
   undo,
   updateAssignmentRow,
 } from '../api';
 import {
   addDaysIso,
+  clearBoardRowSelection,
   doImportIssues,
   doReorderRow,
   doUpsertTruck,
@@ -23,10 +30,12 @@ import {
   filterFleetTrucks,
   formatDateHeading,
   getCalendarWindow,
+  getCarryoverDateLabel,
   isEmptyYard,
   matchesPriorityRegex,
   rankEligibleSpares,
   todayIso,
+  toggleBoardRowSelection,
 } from '../state/store';
 
 describe('date helpers', () => {
@@ -46,6 +55,23 @@ describe('date helpers', () => {
     const win = getCalendarWindow('2026-06-15', 14);
     expect(win).toHaveLength(14);
     expect(win.some((d) => d.iso === '2026-06-15')).toBe(true);
+  });
+});
+
+describe('getCarryoverDateLabel', () => {
+  it('returns M/D for routes dated 1..=7 days before the board date', () => {
+    expect(getCarryoverDateLabel('Solo 2 12/29', '2026-12-30')).toBe('12/29');
+    expect(getCarryoverDateLabel('Local 12/23 AM', '2026-12-30')).toBe('12/23');
+    expect(getCarryoverDateLabel('Route 12/31', '2027-01-01')).toBe('12/31');
+    expect(getCarryoverDateLabel('Route 12/28', '2027-01-04')).toBe('12/28');
+  });
+
+  it('returns null for same-day, older than 7 days, future, or undated routes', () => {
+    expect(getCarryoverDateLabel('Solo 2 12/30', '2026-12-30')).toBeNull();
+    expect(getCarryoverDateLabel('Solo 2 12/22', '2026-12-30')).toBeNull();
+    expect(getCarryoverDateLabel('Solo 2 12/31', '2026-12-30')).toBeNull();
+    expect(getCarryoverDateLabel('Route A1', '2026-12-30')).toBeNull();
+    expect(getCarryoverDateLabel('Invalid 2/30', '2026-03-02')).toBeNull();
   });
 });
 
@@ -371,5 +397,152 @@ describe('viewing a non-today date', () => {
     for (const id of state.snapshot!.spares) expect(assigned().has(id.toUpperCase())).toBe(false);
     expect(state.snapshot!.spares).not.toContain('TRK-108');
     expect(state.snapshot!.date).toBe(other);
+  });
+});
+
+describe('alert muting and multi-select', () => {
+  it('toggles single, multi, and range row selection cleanly', () => {
+    clearBoardRowSelection();
+    toggleBoardRowSelection(1);
+    expect(Array.from(state.selectedRowIndices)).toEqual([1]);
+
+    toggleBoardRowSelection(3, { multi: true });
+    expect(Array.from(state.selectedRowIndices).sort()).toEqual([1, 3]);
+
+    toggleBoardRowSelection(5, { range: true });
+    expect(Array.from(state.selectedRowIndices).sort()).toEqual([1, 3, 4, 5]);
+
+    toggleBoardRowSelection(3, { multi: true });
+    expect(Array.from(state.selectedRowIndices).sort()).toEqual([1, 4, 5]);
+
+    clearBoardRowSelection();
+    expect(state.selectedRowIndices.size).toBe(0);
+    expect(state.lastSelectedRowIndex).toBeNull();
+  });
+
+  it('mutes and restores arrival alerts in bulk and supports undo', async () => {
+    const today = todayIso();
+    loadPreviewData(today);
+    const resMuted = await setRowsAlertMuted({ date: today, row_indices: [0, 2], muted: true });
+    expect(resMuted.data.days[today].rows[0].alert_muted).toBe(true);
+    expect(resMuted.data.days[today].rows[1].alert_muted).toBeFalsy();
+    expect(resMuted.data.days[today].rows[2].alert_muted).toBe(true);
+
+    const resRestored = await setRowsAlertMuted({ date: today, row_indices: [0], muted: false });
+    expect(resRestored.data.days[today].rows[0].alert_muted).toBe(false);
+    expect(resRestored.data.days[today].rows[2].alert_muted).toBe(true);
+
+    const undone = await undo(today);
+    expect(undone.data.days[today].rows[0].alert_muted).toBe(true);
+  });
+});
+
+describe('force-assign swapOrReplace', () => {
+  it('rejects unavailable units without force, allows them with force, and rejects unknown units', async () => {
+    const today = todayIso();
+    loadPreviewData(today);
+
+    // TRK-106 is OnHold in the preview fixture
+    await expect(
+      swapOrReplace({ date: today, target_row: 0, truck_id: 'TRK-106', force: false })
+    ).rejects.toThrow(/On hold/);
+
+    const forced = await swapOrReplace({
+      date: today,
+      target_row: 0,
+      truck_id: 'TRK-106',
+      force: true,
+    });
+    expect(forced.data.days[today].rows[0].truck).toBe('TRK-106');
+
+    // Unknown unit still rejected even with force
+    await expect(
+      swapOrReplace({ date: today, target_row: 0, truck_id: 'NOPE-999', force: true })
+    ).rejects.toThrow(/Unknown truck/);
+  });
+});
+
+describe('alert severity order, hiding, and custom colors', () => {
+  it('exposes the 13 canonical alert codes and resolves ranks with user overrides', () => {
+    expect(DEFAULT_ALERT_ORDER).toHaveLength(13);
+    expect(getAlertRank('truck_unavailable', { alert_severity_order: [] })).toBe(0);
+    expect(getAlertRank('flagged_unit', { alert_severity_order: [] })).toBeGreaterThan(
+      getAlertRank('sleeper_required', { alert_severity_order: [] })
+    );
+
+    const custom = { alert_severity_order: ['flagged_unit', 'unassigned', 'duplicate_truck'] };
+    expect(getAlertRank('flagged_unit', custom)).toBe(0);
+    expect(getAlertRank('duplicate_outside_window', custom)).toBe(2);
+    expect(getAlertRank('truck_unavailable', custom)).toBeGreaterThan(2);
+  });
+
+  it('resolves valid custom colors and falls back by severity', () => {
+    expect(getAlertColor('truck_unavailable', 'Error', {})).toBe('red');
+    expect(getAlertColor('flagged_unit', 'Warning', {})).toBe('amber');
+    expect(getAlertColor('info_note', 'Info', {})).toBe('neutral');
+
+    const settings = {
+      alert_colors: {
+        flagged_unit: 'purple',
+        duplicate_truck: 'orange',
+        invalid_color: 'neon-pink',
+      },
+    };
+    expect(getAlertColor('flagged_unit', 'Warning', settings)).toBe('purple');
+    expect(getAlertColor('duplicate_outside_window', 'Error', settings)).toBe('orange');
+    expect(getAlertColor('invalid_color', 'Warning', settings)).toBe('amber');
+  });
+
+  it('sorts preview issues by alert_severity_order and hides any error or warning code', () => {
+    const today = todayIso();
+    const snap = loadPreviewData(today);
+    const data = snap.data;
+    // TRK-103 is active & flagged day cab in preview fixture
+    const rows = [
+      {
+        name: 'Driver One',
+        truck: 'TRK-103',
+        time: '06:00',
+        cycle: 'Day',
+        route: 'Solo 2',
+        priority_tour: true,
+        locked: false,
+        exception_stamp: '',
+      },
+      {
+        name: 'Driver Two',
+        truck: 'TRK-103',
+        time: '10:00',
+        cycle: 'Day',
+        route: 'Standard',
+        priority_tour: false,
+        locked: false,
+        exception_stamp: '',
+      },
+      {
+        name: 'Driver Three',
+        truck: 'NOPE-404',
+        time: '12:00',
+        cycle: 'Day',
+        route: 'Standard',
+        priority_tour: false,
+        locked: false,
+        exception_stamp: '',
+      },
+    ];
+
+    data.settings.alert_severity_order = ['flagged_unit', 'sleeper_required', 'duplicate_truck'];
+    const sorted = computePreviewIssues(rows, data);
+    expect(sorted[0].map((i) => i.code)).toEqual([
+      'flagged_unit',
+      'sleeper_required',
+      'duplicate_outside_window',
+    ]);
+
+    data.settings.hidden_issue_codes = ['sleeper_required', 'duplicate_truck', 'unknown_truck'];
+    const filtered = computePreviewIssues(rows, data);
+    expect(filtered[0].map((i) => i.code)).toEqual(['flagged_unit']);
+    expect(filtered[1].map((i) => i.code)).toEqual(['flagged_unit']);
+    expect(filtered[2]).toEqual([]);
   });
 });

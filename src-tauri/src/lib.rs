@@ -258,6 +258,7 @@ pub fn run() {
             commands::add_assignment_row,
             commands::update_assignment_row,
             commands::delete_assignment_row,
+            commands::set_rows_alert_muted,
             commands::swap_or_replace,
             commands::spare_choices,
             commands::auto_assign,

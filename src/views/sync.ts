@@ -158,17 +158,24 @@ export function renderSyncView(container: HTMLElement): void {
     <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:16px;">
       <div>
         <h1 style="margin:0;font-size:24px;font-weight:700;letter-spacing:-0.02em;">Sync</h1>
-        <p style="margin:4px 0 0;font-size:13px;color:var(--text-muted);">Connect another device to share your board.</p>
+        <p style="margin:4px 0 0;font-size:13px;color:var(--text-muted);">Connect another device to share your board over local network.</p>
       </div>
-      ${
-        peers.length > 0
-          ? `<div class="toolbar"><button type="button" class="btn btn-primary" id="btn-sync-now">${icon('sync', 15)}<span>Sync now</span></button></div>`
-          : ''
-      }
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span class="badge ${s?.running ? 'badge-mint' : 'badge-neutral'}">
+          <span style="width:6px;height:6px;border-radius:50%;background:currentColor;display:inline-block;" aria-hidden="true"></span>
+          <span>${s?.running ? 'Sync ready' : 'Standby'}</span>
+        </span>
+        <span class="badge badge-neutral tabular">${peers.length} paired</span>
+        ${
+          peers.length > 0
+            ? `<button type="button" class="btn btn-primary" id="btn-sync-now">${icon('sync', 15)}<span>Sync now</span></button>`
+            : ''
+        }
+      </div>
     </div>
 
     <div class="cards-grid">
-      <section class="card">
+      <section class="card au-spot is-entering" style="animation-delay:0ms;">
         <div>
           <h2 class="card-title">Connect a device</h2>
           <p class="card-desc">Show a QR code here, or scan the one on your other device.</p>
@@ -195,15 +202,16 @@ export function renderSyncView(container: HTMLElement): void {
                    <button type="button" class="btn btn-primary" id="btn-generate-qr"${busy ? ' disabled' : ''}>${icon('phone', 15)} Generate QR code</button>
                    <button type="button" class="btn" id="btn-scan-qr">Scan QR code</button>
                  </div>
-                 <label class="field-hint" style="cursor:pointer;margin:0;text-decoration:underline;">
-                   Choose QR image instead
+                 <label class="btn btn-ghost btn-sm" style="cursor:pointer;margin:0;align-self:flex-start;text-decoration:none;">
+                   ${icon('upload', 13)}
+                   <span>Choose QR image instead</span>
                    <input type="file" accept="image/*" id="sync-qr-file" class="sr-only" />
                  </label>`
         }
         ${s?.last_error ? `<p style="margin:0;font-size:12px;color:var(--danger);">${escapeHtml(s.last_error)}</p>` : ''}
       </section>
 
-      <section class="card">
+      <section class="card au-spot is-entering" style="animation-delay:45ms;">
         <div>
           <h2 class="card-title">Paired devices</h2>
           <p class="card-desc tabular">${peers.length} paired device${peers.length === 1 ? '' : 's'}</p>

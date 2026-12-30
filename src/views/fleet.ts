@@ -46,7 +46,7 @@ function sortBtn(key: FleetSortKey, label: string): string {
 export function renderFleetView(container: HTMLElement): void {
   const snap = state.snapshot;
   if (!snap) {
-    container.innerHTML = `<div class="panel"><div class="empty-state"><p class="empty-desc">Loading fleet...</p></div></div>`;
+    container.innerHTML = `<div class="panel au-spot"><div class="empty-state"><p class="empty-desc">Loading fleet...</p></div></div>`;
     return;
   }
 
@@ -61,6 +61,11 @@ export function renderFleetView(container: HTMLElement): void {
   const prevSel = prevFocused
     ? ((document.activeElement as HTMLInputElement).selectionStart ?? state.fleetSearch.length)
     : 0;
+
+  const pinnedCount = allTrucks.filter((t) => t.pinned_status).length;
+  const holdCount = allTrucks.filter((t) => t.status === 'OnHold').length;
+  const downCount = allTrucks.filter((t) => t.status === 'Down').length;
+  const cleanCount = allTrucks.filter((t) => t.status === 'Active' && !t.flagged).length;
 
   container.innerHTML = `
     <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:16px;">
@@ -86,7 +91,30 @@ export function renderFleetView(container: HTMLElement): void {
       </div>
     </div>
 
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:16px;">
+    <div class="horizon-kpi-strip" id="fleet-kpi-strip" aria-label="Fleet telemetry">
+      <div class="horizon-kpi-card au-spot${pinnedCount > 0 ? ' is-sky' : ' is-neutral'}">
+        <div class="kpi-label">Pinned holds</div>
+        <div class="kpi-value tabular">${pinnedCount}</div>
+        <div class="kpi-sub">Locked during imports</div>
+      </div>
+      <div class="horizon-kpi-card au-spot${holdCount > 0 ? ' is-amber' : ' is-neutral'}">
+        <div class="kpi-label">On hold</div>
+        <div class="kpi-value tabular">${holdCount}</div>
+        <div class="kpi-sub">Awaiting clearance</div>
+      </div>
+      <div class="horizon-kpi-card au-spot${downCount > 0 ? ' is-rose' : ' is-neutral'}">
+        <div class="kpi-label">Down</div>
+        <div class="kpi-value tabular">${downCount}</div>
+        <div class="kpi-sub">Out of service</div>
+      </div>
+      <div class="horizon-kpi-card au-spot is-mint">
+        <div class="kpi-label">Clean</div>
+        <div class="kpi-value tabular">${cleanCount}</div>
+        <div class="kpi-sub">Active &amp; unflagged</div>
+      </div>
+    </div>
+
+    <div class="card au-spot" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:16px;padding:12px 14px;">
       <div style="display:flex;gap:6px;flex-wrap:wrap;" role="tablist" aria-label="Fleet filters">
         ${FILTERS.map((f) => {
           const active = state.fleetFilter === f.id;
@@ -106,7 +134,7 @@ export function renderFleetView(container: HTMLElement): void {
       </div>
     </div>
 
-    <section class="panel" aria-label="Fleet trucks table">
+    <section class="panel au-spot" aria-label="Fleet trucks table">
       ${
         selectedIds.length > 0
           ? `
@@ -158,7 +186,7 @@ export function renderFleetView(container: HTMLElement): void {
             </thead>
             <tbody>
               ${trucks
-                .map((truck) => {
+                .map((truck, i) => {
                   const statusBadge =
                     truck.status === 'Active'
                       ? '<span class="badge badge-mint">Active</span>'
@@ -168,7 +196,7 @@ export function renderFleetView(container: HTMLElement): void {
                   const checked = state.selectedTruckIds.has(truck.id);
 
                   return `
-                <tr>
+                <tr class="is-entering" style="animation-delay:${Math.min(i, 12) * 20}ms;">
                   <td>
                     <input type="checkbox" data-select-truck="${escapeHtml(truck.id)}" aria-label="Select ${escapeHtml(truck.id)}"${checked ? ' checked' : ''} />
                   </td>
@@ -177,7 +205,12 @@ export function renderFleetView(container: HTMLElement): void {
                   <td>
                     <span class="badge ${truck.is_sleeper ? 'badge-violet' : 'badge-neutral'}">${truck.is_sleeper ? 'Sleeper' : 'Day cab'}</span>
                   </td>
-                  <td>${statusBadge}</td>
+                  <td>
+                    <div style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                      ${statusBadge}
+                      ${truck.pinned_status ? `<span class="badge badge-locked" title="Status locked during issue imports">${icon('lock', 10)} Locked</span>` : ''}
+                    </div>
+                  </td>
                   <td>
                     <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                       ${truck.flagged ? `<span class="badge badge-amber">${icon('alert', 11)} ${escapeHtml(snap.data.settings.issue_flag_label || 'Flagged')}</span>` : ''}

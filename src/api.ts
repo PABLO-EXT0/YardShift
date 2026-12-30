@@ -5,6 +5,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
   AddAssignmentRowInput,
+  AlertColorToken,
   AssignmentRow,
   AutoAssignInput,
   BoardSnapshot,
@@ -17,6 +18,7 @@ import type {
   FleetData,
   ImportIssuesInput,
   ImportLegacyV05Input,
+  IssueSeverity,
   PendingReactivation,
   PreviewImportIssuesResult,
   MergeSummary,
@@ -25,6 +27,7 @@ import type {
   ParseAndApplySheetInput,
   RestoreBackupInput,
   RowIssue,
+  SetRowsAlertMutedInput,
   SpareChoicesInput,
   SwapOrReplaceInput,
   SyncNowInput,
@@ -51,6 +54,84 @@ function todayIso(): string {
   return `${y}-${m}-${day}`;
 }
 
+export const DEFAULT_ALERT_ORDER = [
+  'truck_unavailable',
+  'unknown_truck',
+  'duplicate_carryover',
+  'duplicate_truck',
+  'sleeper_required',
+  'rule_disallowed_make',
+  'rule_excluded_prefix',
+  'rule_day_cab_only',
+  'unassigned',
+  'sleeper_reserve_low',
+  'flagged_unit',
+  'preferred_unit_conflict',
+  'duplicate_reuse_ok',
+] as const;
+
+export const ALERT_COLOR_TOKENS: readonly AlertColorToken[] = [
+  'red',
+  'amber',
+  'orange',
+  'blue',
+  'purple',
+  'mint',
+  'neutral',
+];
+
+const VALID_ALERT_COLORS = new Set<string>(ALERT_COLOR_TOKENS);
+
+function canonicalAlertCode(code: string): string {
+  const lower = code.trim().toLowerCase();
+  if (lower === 'duplicate_outside_window' || lower === 'duplicate_time_unknown') {
+    return 'duplicate_truck';
+  }
+  if (lower === 'rule_no_sleeper_primary') {
+    return 'rule_day_cab_only';
+  }
+  return lower;
+}
+
+export function getAlertRank(
+  code: string,
+  settings?: Pick<DispatchSettings, 'alert_severity_order'>
+): number {
+  const lower = code.trim().toLowerCase();
+  const canon = canonicalAlertCode(lower);
+  const order = settings?.alert_severity_order ?? [];
+  if (order.length > 0) {
+    const idx = order.findIndex((c) => {
+      const entry = c.trim().toLowerCase();
+      return entry === lower || entry === canon;
+    });
+    if (idx !== -1) return idx;
+  }
+  const fallbackIdx = (DEFAULT_ALERT_ORDER as readonly string[]).findIndex(
+    (c) => c === lower || c === canon
+  );
+  return fallbackIdx === -1 ? Number.MAX_SAFE_INTEGER : order.length + fallbackIdx;
+}
+
+export function getAlertColor(
+  code: string,
+  severity: IssueSeverity,
+  settings?: Pick<DispatchSettings, 'alert_colors'>
+): AlertColorToken {
+  const colors = settings?.alert_colors;
+  if (colors) {
+    const lower = code.trim().toLowerCase();
+    const canon = canonicalAlertCode(lower);
+    const raw = (colors[lower] ?? colors[canon] ?? '').trim().toLowerCase();
+    if (VALID_ALERT_COLORS.has(raw)) {
+      return raw as AlertColorToken;
+    }
+  }
+  if (severity === 'Error') return 'red';
+  if (severity === 'Warning') return 'amber';
+  return 'neutral';
+}
+
 function defaultSettings(): DispatchSettings {
   return {
     primary_tour_label: 'Standard',
@@ -73,6 +154,9 @@ function defaultSettings(): DispatchSettings {
     ntfy_priority: 5,
     ntfy_lead_minutes: 0,
     ntfy_timezone: 'America/Chicago',
+    hidden_issue_codes: [],
+    alert_severity_order: [],
+    alert_colors: {},
   };
 }
 
@@ -163,7 +247,7 @@ function computePreviewSpares(rows: AssignmentRow[], fleet: Record<string, Truck
     .sort();
 }
 
-function computePreviewIssues(rows: AssignmentRow[], data: FleetData): RowIssue[][] {
+export function computePreviewIssues(rows: AssignmentRow[], data: FleetData): RowIssue[][] {
   const counts = new Map<string, number>();
   for (const r of rows) {
     const id = r.truck.trim().toUpperCase();
@@ -173,17 +257,37 @@ function computePreviewIssues(rows: AssignmentRow[], data: FleetData): RowIssue[
   const spares = computePreviewSpares(rows, data.fleet);
   const spareSleepers = spares.filter((id) => data.fleet[id]?.is_sleeper).length;
 
+  const hiddenCodes = new Set(
+    (data.settings.hidden_issue_codes ?? [])
+      .map((c) => c.trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const finalize = (items: RowIssue[]): RowIssue[] => {
+    const visible =
+      hiddenCodes.size === 0
+        ? items
+        : items.filter((item) => {
+            const lower = item.code.trim().toLowerCase();
+            const canon = canonicalAlertCode(lower);
+            return !hiddenCodes.has(lower) && !hiddenCodes.has(canon);
+          });
+    return visible
+      .map((item, idx) => ({ item, idx, rank: getAlertRank(item.code, data.settings) }))
+      .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.idx - b.idx))
+      .map((entry) => entry.item);
+  };
+
   return rows.map((row) => {
     const list: RowIssue[] = [];
     const id = row.truck.trim().toUpperCase();
     if (!id) {
       list.push({ severity: 'Warning', code: 'unassigned', message: 'Unassigned' });
-      return list;
+      return finalize(list);
     }
     const truck = data.fleet[id];
     if (!truck) {
       list.push({ severity: 'Error', code: 'unknown_truck', message: 'Unknown truck' });
-      return list;
+      return finalize(list);
     }
     if (truck.status !== 'Active') {
       const label = truck.status === 'OnHold' ? 'On hold' : 'Down';
@@ -198,7 +302,7 @@ function computePreviewIssues(rows: AssignmentRow[], data: FleetData): RowIssue[
     }
     if ((counts.get(id) ?? 0) > 1) {
       list.push({
-        severity: 'Warning',
+        severity: 'Error',
         code: 'duplicate_outside_window',
         message: 'Duplicate assignment',
       });
@@ -217,7 +321,7 @@ function computePreviewIssues(rows: AssignmentRow[], data: FleetData): RowIssue[
         message: 'Check sleeper reserve',
       });
     }
-    return list;
+    return finalize(list);
   });
 }
 
@@ -462,6 +566,7 @@ export async function addAssignmentRow(input: AddAssignmentRowInput): Promise<Mu
       priority_tour: input.row.priority_tour ?? false,
       locked: input.row.locked ?? false,
       exception_stamp: input.row.exception_stamp ?? '',
+      alert_muted: input.row.alert_muted ?? false,
     };
     const day = await invoke<TauriDayViewResponse>('add_assignment_row', {
       date: input.date,
@@ -483,6 +588,7 @@ export async function addAssignmentRow(input: AddAssignmentRowInput): Promise<Mu
       input.row.priority_tour ?? matchesPriorityTour(route, previewStore.data.settings),
     locked: input.row.locked ?? false,
     exception_stamp: input.row.exception_stamp ?? '',
+    alert_muted: input.row.alert_muted ?? false,
   };
   if (typeof input.index === 'number' && input.index >= 0 && input.index <= rows.length) {
     rows.splice(input.index, 0, row);
@@ -557,6 +663,44 @@ export async function deleteAssignmentRow(input: DeleteAssignmentRowInput): Prom
   return buildResult(input.date, 'Row removed');
 }
 
+export async function setRowsAlertMuted(input: SetRowsAlertMutedInput): Promise<MutationResult> {
+  if (isTauriRuntime()) {
+    const day = await invoke<TauriDayViewResponse>('set_rows_alert_muted', {
+      date: input.date,
+      rowIndices: input.row_indices,
+      muted: input.muted,
+    });
+    const count = input.row_indices.length;
+    const msg = input.muted
+      ? count === 1
+        ? 'Arrival alert muted'
+        : `Muted ${count} arrival alerts`
+      : count === 1
+        ? 'Arrival alert restored'
+        : `Restored ${count} arrival alerts`;
+    return dayViewToMutationResult(day, msg);
+  }
+  const rows = ensureDay(input.date);
+  const valid = input.row_indices.filter((i) => i >= 0 && i < rows.length);
+  const anyChange = valid.some((i) => Boolean(rows[i].alert_muted) !== input.muted);
+  if (anyChange) {
+    pushUndo();
+    for (const i of valid) {
+      rows[i].alert_muted = input.muted;
+    }
+    bumpRevision();
+  }
+  const count = valid.length;
+  const msg = input.muted
+    ? count === 1
+      ? 'Arrival alert muted'
+      : `Muted ${count} arrival alerts`
+    : count === 1
+      ? 'Arrival alert restored'
+      : `Restored ${count} arrival alerts`;
+  return buildResult(input.date, msg);
+}
+
 export async function writeClipboardText(text: string): Promise<void> {
   if (isTauriRuntime()) {
     return invoke<void>('write_clipboard_text', { text });
@@ -625,11 +769,42 @@ export async function swapOrReplace(input: SwapOrReplaceInput): Promise<Mutation
     const prevTarget = target.truck;
     target.truck = source.truck;
     source.truck = prevTarget;
+    target.exception_stamp = '';
+    source.exception_stamp = '';
     message = `Swapped ${target.truck || 'empty'} and ${source.truck || 'empty'}`;
   } else {
     const nextTruck = (input.truck_id ?? '').trim().toUpperCase();
+    if (nextTruck && !previewStore.data.fleet[nextTruck]) {
+      throw new Error(`${nextTruck}: Unknown truck`);
+    }
+    const truck = nextTruck ? previewStore.data.fleet[nextTruck] : undefined;
+    if (truck && !input.force && truck.status !== 'Active') {
+      const label = truck.status === 'OnHold' ? 'On hold' : 'Down';
+      throw new Error(`${nextTruck}: ${truck.note ? `${label} • ${truck.note}` : label}`);
+    }
     target.truck = nextTruck;
-    message = nextTruck ? `${nextTruck} assigned to ${target.name || 'row'}` : 'Truck cleared';
+    if (
+      input.force &&
+      truck &&
+      target.priority_tour &&
+      previewStore.data.settings.priority_requires_sleeper &&
+      !truck.is_sleeper
+    ) {
+      target.exception_stamp = JSON.stringify([
+        target.name,
+        target.truck,
+        target.time,
+        target.route,
+        target.priority_tour,
+      ]);
+    } else {
+      target.exception_stamp = '';
+    }
+    message = nextTruck
+      ? input.force
+        ? `Force-assigned ${nextTruck}`
+        : `${nextTruck} assigned to ${target.name || 'row'}`
+      : 'Unassigned truck';
   }
   bumpRevision();
   return buildResult(input.date, message);
@@ -710,6 +885,7 @@ export async function parseAndApplySheet(input: ParseAndApplySheetInput): Promis
       priority_tour: false,
       locked: false,
       exception_stamp: '',
+      alert_muted: false,
     }));
   } else if (input.mode === 'trucks') {
     lines.forEach((cols, idx) => {
@@ -729,6 +905,7 @@ export async function parseAndApplySheet(input: ParseAndApplySheetInput): Promis
         priority_tour: matchesPriorityTour(route, previewStore.data.settings),
         locked: false,
         exception_stamp: '',
+        alert_muted: false,
       };
     });
   }
@@ -736,12 +913,65 @@ export async function parseAndApplySheet(input: ParseAndApplySheetInput): Promis
   return buildResult(input.date, `Imported ${lines.length} row${lines.length === 1 ? '' : 's'}`);
 }
 
+function parsePreviewIssueSections(text: string): {
+  onHold: Set<string>;
+  down: Set<string>;
+  flagged: Set<string>;
+  unknownCount: number;
+} {
+  const onHold = new Set<string>();
+  const down = new Set<string>();
+  const flagged = new Set<string>();
+  let unknownCount = 0;
+  let section: 'onHold' | 'down' | 'flagged' = 'flagged';
+
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    const lower = line.toLowerCase();
+    if (lower.includes('out of assignment')) {
+      section = 'onHold';
+      continue;
+    }
+    if (lower.includes('down trucks') || lower === 'down:') {
+      section = 'down';
+      continue;
+    }
+    if (lower.includes('geotab')) {
+      section = 'flagged';
+      continue;
+    }
+    const id = line.split(/\s+/)[0]?.replace(/[:,;]+$/, '').toUpperCase();
+    if (!id) continue;
+    if (!previewStore.data.fleet[id]) {
+      unknownCount += 1;
+      continue;
+    }
+    if (section === 'onHold') onHold.add(id);
+    else if (section === 'down') down.add(id);
+    else flagged.add(id);
+  }
+
+  return { onHold, down, flagged, unknownCount };
+}
+
 function computePreviewReactivations(text: string): PendingReactivation[] {
+  const { onHold, down } = parsePreviewIssueSections(text);
   const mentioned = new Set(
-    text.split(/\r?\n/).map((l) => l.trim().split(/\s+/)[0]?.toUpperCase()).filter(Boolean)
+    text
+      .split(/\r?\n/)
+      .map((l) => l.trim().split(/\s+/)[0]?.replace(/[:,;]+$/, '').toUpperCase())
+      .filter(Boolean)
   );
   return Object.values(previewStore.data.fleet)
-    .filter((t) => t.status !== 'Active' && t.flagged && !mentioned.has(t.id))
+    .filter(
+      (t) =>
+        t.status !== 'Active' &&
+        !t.pinned_status &&
+        !onHold.has(t.id) &&
+        !down.has(t.id) &&
+        !mentioned.has(t.id)
+    )
     .map((t) => ({
       id: t.id,
       previous_status: t.status,
@@ -755,9 +985,21 @@ export async function previewImportIssues(text: string): Promise<PreviewImportIs
   if (isTauriRuntime()) {
     return invoke<PreviewImportIssuesResult>('preview_import_issues', { text });
   }
+  const { onHold, down, flagged, unknownCount } = parsePreviewIssueSections(text);
   const reactivations = computePreviewReactivations(text);
-  const changes_count = text.split(/\r?\n/).filter((l) => l.trim()).length;
-  return { reactivations, changes_count };
+  const pinnedKeptCount = Object.values(previewStore.data.fleet).filter(
+    (t) => t.status !== 'Active' && Boolean(t.pinned_status)
+  ).length;
+  const changes_count = onHold.size + down.size + flagged.size + reactivations.length;
+  return {
+    reactivations,
+    changes_count,
+    on_hold_count: onHold.size,
+    down_count: down.size,
+    flagged_count: flagged.size,
+    unknown_count: unknownCount,
+    pinned_kept_count: pinnedKeptCount,
+  };
 }
 
 export async function importIssues(input: ImportIssuesInput): Promise<MutationResult> {
@@ -766,6 +1008,7 @@ export async function importIssues(input: ImportIssuesInput): Promise<MutationRe
     const res = await invoke<TauriImportIssuesResult>('import_issues', {
       text: input.text,
       keepBlockedIds: input.keep_blocked_ids ?? [],
+      pinBlockedIds: input.pin_blocked_ids ?? [],
     });
     const day = await invoke<TauriDayViewResponse>('get_day_view', { date: date });
     return {
@@ -780,20 +1023,43 @@ export async function importIssues(input: ImportIssuesInput): Promise<MutationRe
   }
   pushUndo();
   const keep = new Set((input.keep_blocked_ids ?? []).map((x) => x.trim().toUpperCase()));
+  const pin = new Set((input.pin_blocked_ids ?? []).map((x) => x.trim().toUpperCase()));
+  const changes: string[] = [];
   for (const r of computePreviewReactivations(input.text)) {
-    if (keep.has(r.id)) continue;
     const t = previewStore.data.fleet[r.id];
+    if (!t) continue;
+    if (pin.has(r.id)) {
+      t.pinned_status = true;
+      changes.push(`${r.id} locked blocked`);
+      continue;
+    }
+    if (keep.has(r.id)) {
+      changes.push(`${r.id} kept blocked`);
+      continue;
+    }
+    t.status = 'Active';
+    t.flagged = false;
+    changes.push(`${r.id} returned to Active`);
+  }
+  const { onHold, down, flagged } = parsePreviewIssueSections(input.text);
+  for (const id of onHold) {
+    const t = previewStore.data.fleet[id];
     if (t) {
-      t.status = 'Active';
-      t.flagged = false;
+      t.status = 'OnHold';
+      changes.push(`${id} On hold`);
     }
   }
-  const lines = input.text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  const changes: string[] = [];
-  for (const line of lines) {
-    const id = line.split(/\s+/)[0]?.toUpperCase();
-    if (id && previewStore.data.fleet[id]) {
-      previewStore.data.fleet[id].flagged = true;
+  for (const id of down) {
+    const t = previewStore.data.fleet[id];
+    if (t) {
+      t.status = 'Down';
+      changes.push(`${id} Down`);
+    }
+  }
+  for (const id of flagged) {
+    const t = previewStore.data.fleet[id];
+    if (t) {
+      t.flagged = true;
       changes.push(`${id} flagged`);
     }
   }

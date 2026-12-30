@@ -10,6 +10,7 @@ export interface Truck {
   status: TruckStatus;
   flagged: boolean;
   note: string;
+  pinned_status?: boolean;
   updated_rev: number;
 }
 
@@ -21,6 +22,8 @@ export interface DriverRule {
   exclude_sleeper_on_primary: boolean;
   priority_rank: number;
 }
+
+export type AlertColorToken = 'red' | 'amber' | 'orange' | 'blue' | 'purple' | 'mint' | 'neutral';
 
 export interface DispatchSettings {
   primary_tour_label: string;
@@ -39,6 +42,9 @@ export interface DispatchSettings {
   ntfy_priority?: number;
   ntfy_lead_minutes?: number;
   ntfy_timezone?: string;
+  hidden_issue_codes?: string[];
+  alert_severity_order?: string[];
+  alert_colors?: Record<string, string>;
 }
 
 export interface AssignmentRow {
@@ -50,6 +56,7 @@ export interface AssignmentRow {
   priority_tour: boolean;
   locked: boolean;
   exception_stamp: string;
+  alert_muted?: boolean;
 }
 
 export interface DaySchedule {
@@ -120,6 +127,12 @@ export interface DeleteAssignmentRowInput {
   row_index: number;
 }
 
+export interface SetRowsAlertMutedInput {
+  date: string;
+  row_indices: number[];
+  muted: boolean;
+}
+
 export interface SwapOrReplaceInput {
   date: string;
   target_row: number;
@@ -143,6 +156,7 @@ export interface ImportIssuesInput {
   text: string;
   date?: string;
   keep_blocked_ids?: string[];
+  pin_blocked_ids?: string[];
 }
 
 export interface PendingReactivation {
@@ -156,6 +170,11 @@ export interface PendingReactivation {
 export interface PreviewImportIssuesResult {
   reactivations: PendingReactivation[];
   changes_count: number;
+  on_hold_count?: number;
+  down_count?: number;
+  flagged_count?: number;
+  unknown_count?: number;
+  pinned_kept_count?: number;
 }
 
 export interface BulkSetTruckStatusInput {

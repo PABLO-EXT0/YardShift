@@ -20,6 +20,7 @@ import {
   reorderAssignmentRow,
   writeClipboardText,
   restoreBackup,
+  setRowsAlertMuted,
   swapOrReplace,
   syncCreatePairingOffer,
   syncGetStatus,
@@ -91,6 +92,7 @@ export interface BoardCounts {
   flagged: number;
   priority: number;
   locked: number;
+  carryover: number;
   spares: number;
   spareSleepers: number;
 }
@@ -120,6 +122,8 @@ export interface AppState {
   search: string;
   boardFilter: BoardFilter;
   selectedRowIndex: number | null;
+  selectedRowIndices: Set<number>;
+  lastSelectedRowIndex: number | null;
   fleetSearch: string;
   fleetFilter: FleetFilter;
   fleetSortKey: FleetSortKey;
@@ -264,6 +268,37 @@ export function getRowSeverity(issues: RowIssue[]): 'error' | 'warning' | 'info'
   return 'ok';
 }
 
+export function getCarryoverDateLabel(route: string, boardDateIso: string): string | null {
+  if (!route || !boardDateIso) return null;
+  const match = route.match(/(?:^|[^\d/])(\d{1,2})\/(\d{1,2})(?!\d|\/)/);
+  if (!match) return null;
+
+  const month = Number(match[1]);
+  const day = Number(match[2]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+
+  const boardParts = boardDateIso.split('-').map(Number);
+  if (boardParts.length !== 3 || boardParts.some((n) => Number.isNaN(n))) return null;
+  const [boardYear, boardMonth, boardDay] = boardParts;
+
+  const year = boardMonth === 1 && boardDay <= 7 && month === 12 ? boardYear - 1 : boardYear;
+  const candidate = new Date(Date.UTC(year, month - 1, day));
+  if (
+    candidate.getUTCFullYear() !== year ||
+    candidate.getUTCMonth() !== month - 1 ||
+    candidate.getUTCDate() !== day
+  ) {
+    return null;
+  }
+
+  const boardUtc = Date.UTC(boardYear, boardMonth - 1, boardDay);
+  const diffDays = Math.round((boardUtc - candidate.getTime()) / 86_400_000);
+  if (diffDays >= 1 && diffDays <= 7) {
+    return `${month}/${day}`;
+  }
+  return null;
+}
+
 export function computeBoardCounts(snapshot: BoardSnapshot | null): BoardCounts {
   if (!snapshot) {
     return {
@@ -275,6 +310,7 @@ export function computeBoardCounts(snapshot: BoardSnapshot | null): BoardCounts 
       flagged: 0,
       priority: 0,
       locked: 0,
+      carryover: 0,
       spares: 0,
       spareSleepers: 0,
     };
@@ -287,6 +323,7 @@ export function computeBoardCounts(snapshot: BoardSnapshot | null): BoardCounts 
   let flagged = 0;
   let priority = 0;
   let locked = 0;
+  let carryover = 0;
 
   snapshot.rows.forEach((row, idx) => {
     const truckId = row.truck.trim().toUpperCase();
@@ -295,6 +332,7 @@ export function computeBoardCounts(snapshot: BoardSnapshot | null): BoardCounts 
 
     if (row.priority_tour) priority += 1;
     if (row.locked) locked += 1;
+    if (getCarryoverDateLabel(row.route, snapshot.date) !== null) carryover += 1;
 
     const issues = snapshot.issues[idx] ?? [];
     if (issues.some((i) => i.severity === 'Error')) errors += 1;
@@ -315,6 +353,7 @@ export function computeBoardCounts(snapshot: BoardSnapshot | null): BoardCounts 
     flagged,
     priority,
     locked,
+    carryover,
     spares: snapshot.spares.length,
     spareSleepers: snapshot.spare_sleepers,
   };
@@ -564,6 +603,8 @@ export const state: AppState = {
   search: '',
   boardFilter: 'all',
   selectedRowIndex: null,
+  selectedRowIndices: new Set<number>(),
+  lastSelectedRowIndex: null,
   fleetSearch: '',
   fleetFilter: 'all',
   fleetSortKey: 'id',
@@ -579,7 +620,7 @@ export const state: AppState = {
   updateInfo: null,
   updateBusy: false,
   lastIssuesSummary: [],
-  appVersion: '0.1.8',
+  appVersion: '0.1.9',
 };
 
 export function subscribe(listener: () => void): () => void {
@@ -775,6 +816,50 @@ export function selectRow(index: number | null): void {
   }
 }
 
+export function toggleBoardRowSelection(
+  rowIndex: number,
+  opts: { range?: boolean; multi?: boolean } = {}
+): void {
+  if (opts.range && state.lastSelectedRowIndex !== null) {
+    const start = Math.min(state.lastSelectedRowIndex, rowIndex);
+    const end = Math.max(state.lastSelectedRowIndex, rowIndex);
+    for (let i = start; i <= end; i += 1) {
+      state.selectedRowIndices.add(i);
+    }
+    state.selectedRowIndex = rowIndex;
+  } else if (opts.multi) {
+    if (state.selectedRowIndices.has(rowIndex)) {
+      state.selectedRowIndices.delete(rowIndex);
+    } else {
+      state.selectedRowIndices.add(rowIndex);
+    }
+    state.lastSelectedRowIndex = rowIndex;
+    state.selectedRowIndex = rowIndex;
+  } else {
+    if (state.selectedRowIndices.size === 1 && state.selectedRowIndices.has(rowIndex)) {
+      state.selectedRowIndices.clear();
+      state.lastSelectedRowIndex = null;
+    } else {
+      state.selectedRowIndices.clear();
+      state.selectedRowIndices.add(rowIndex);
+      state.lastSelectedRowIndex = rowIndex;
+    }
+    state.selectedRowIndex = rowIndex;
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('ys:selection', { detail: state.selectedRowIndex }));
+  }
+}
+
+export function clearBoardRowSelection(): void {
+  if (state.selectedRowIndices.size === 0 && state.lastSelectedRowIndex === null) return;
+  state.selectedRowIndices.clear();
+  state.lastSelectedRowIndex = null;
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('ys:selection', { detail: state.selectedRowIndex }));
+  }
+}
+
 export async function loadBoard(date = state.date): Promise<void> {
   state.loading = true;
   state.error = null;
@@ -798,6 +883,8 @@ export function loadFictionalPreview(): void {
   state.snapshot = loadPreviewData(state.date);
   state.boardFilter = 'all';
   state.search = '';
+  state.selectedRowIndices.clear();
+  state.lastSelectedRowIndex = null;
   state.savedLabel = 'Preview';
   showToast('Fictional preview loaded', 'accent');
   notify();
@@ -805,6 +892,8 @@ export function loadFictionalPreview(): void {
 
 export async function changeDate(date: string): Promise<void> {
   state.selectedRowIndex = null;
+  state.selectedRowIndices.clear();
+  state.lastSelectedRowIndex = null;
   await loadBoard(date);
 }
 
@@ -858,8 +947,39 @@ export async function doDeleteRow(rowIndex: number): Promise<boolean> {
   );
   if (!res) return false;
   if (state.selectedRowIndex === rowIndex) state.selectedRowIndex = null;
+  state.selectedRowIndices.clear();
+  state.lastSelectedRowIndex = null;
   applyMutation(res, state.date);
   showToast(`Removed ${rowName}`, 'default', {
+    actionLabel: 'Undo',
+    onAction: () => {
+      void doUndo();
+    },
+  });
+  return true;
+}
+
+export async function doSetRowsAlertMuted(rowIndices: number[], muted: boolean): Promise<boolean> {
+  const rowCount = state.snapshot?.rows.length ?? 0;
+  const unique = Array.from(new Set(rowIndices.filter((i) => i >= 0 && i < rowCount)));
+  if (unique.length === 0) return false;
+  const res = await runAction(
+    () => setRowsAlertMuted({ date: state.date, row_indices: unique, muted }),
+    'Saving...'
+  );
+  if (!res) return false;
+  state.selectedRowIndices.clear();
+  state.lastSelectedRowIndex = null;
+  applyMutation(res, state.date, unique);
+  const count = unique.length;
+  const fallbackMsg = muted
+    ? count === 1
+      ? 'Arrival alert muted'
+      : `Muted ${count} arrival alerts`
+    : count === 1
+      ? 'Arrival alert restored'
+      : `Restored ${count} arrival alerts`;
+  showToast(res.message || fallbackMsg, 'default', {
     actionLabel: 'Undo',
     onAction: () => {
       void doUndo();
@@ -992,8 +1112,21 @@ export async function doPasteSheet(mode: PasteMode, text: string): Promise<boole
   return true;
 }
 
-export async function doImportIssues(text: string, keepBlockedIds?: string[]): Promise<MutationResult | null> {
-  const res = await runAction(() => importIssues({ text, date: state.date, keep_blocked_ids: keepBlockedIds }), 'Importing...');
+export async function doImportIssues(
+  text: string,
+  keepBlockedIds?: string[],
+  pinBlockedIds?: string[]
+): Promise<MutationResult | null> {
+  const res = await runAction(
+    () =>
+      importIssues({
+        text,
+        date: state.date,
+        keep_blocked_ids: keepBlockedIds,
+        pin_blocked_ids: pinBlockedIds,
+      }),
+    'Importing...'
+  );
   if (!res) return null;
   state.lastIssuesSummary = res.changes ?? [];
   applyMutation(res, state.date);

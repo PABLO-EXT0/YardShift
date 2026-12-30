@@ -1,9 +1,27 @@
+use chrono::{Datelike, NaiveDate};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
 
 pub const SCHEMA_VERSION: u32 = 1;
+
+/// Canonical default alert severity ordering (index 0 = highest severity).
+pub const DEFAULT_ALERT_SEVERITY_ORDER: &[&str] = &[
+    "truck_unavailable",
+    "unknown_truck",
+    "duplicate_carryover",
+    "duplicate_truck",
+    "sleeper_required",
+    "rule_disallowed_make",
+    "rule_excluded_prefix",
+    "rule_day_cab_only",
+    "unassigned",
+    "sleeper_reserve_low",
+    "flagged_unit",
+    "preferred_unit_conflict",
+    "duplicate_reuse_ok",
+];
 
 /// Normalizes text for case-insensitive, whitespace-collapsed matching.
 pub fn normalize_key(input: &str) -> String {
@@ -12,6 +30,58 @@ pub fn normalize_key(input: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
         .to_lowercase()
+}
+
+/// Scans `route` for a `M/D` or `MM/DD` date token (bounded by non-digits) that falls
+/// 1..=7 days before `board_date`. Returns the normalized `"M/D"` label if found.
+pub fn carryover_date_label(route: &str, board_date: NaiveDate) -> Option<String> {
+    let bytes = route.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'/' && i > 0 && i + 1 < bytes.len() {
+            // Collect 1..=2 digits before '/'
+            let mut m_start = i;
+            while m_start > 0 && bytes[m_start - 1].is_ascii_digit() {
+                m_start -= 1;
+            }
+            let m_len = i - m_start;
+
+            // Collect 1..=2 digits after '/'
+            let mut d_end = i + 1;
+            while d_end < bytes.len() && bytes[d_end].is_ascii_digit() {
+                d_end += 1;
+            }
+            let d_len = d_end - (i + 1);
+
+            let prev_ok = m_start == 0 || !bytes[m_start - 1].is_ascii_digit();
+            let next_ok = d_end == bytes.len() || !bytes[d_end].is_ascii_digit();
+
+            if (1..=2).contains(&m_len) && (1..=2).contains(&d_len) && prev_ok && next_ok {
+                if let (Ok(m), Ok(d)) = (
+                    route[m_start..i].parse::<u32>(),
+                    route[i + 1..d_end].parse::<u32>(),
+                ) {
+                    if (1..=12).contains(&m) && (1..=31).contains(&d) {
+                        let year = if m == 12 && board_date.month() == 1 {
+                            board_date.year() - 1
+                        } else {
+                            board_date.year()
+                        };
+                        if let Some(parsed) = NaiveDate::from_ymd_opt(year, m, d) {
+                            let diff = board_date.signed_duration_since(parsed).num_days();
+                            if (1..=7).contains(&diff) {
+                                return Some(format!("{m}/{d}"));
+                            }
+                        }
+                    }
+                }
+            }
+            i = d_end;
+            continue;
+        }
+        i += 1;
+    }
+    None
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -48,6 +118,8 @@ pub struct Truck {
     #[serde(default)]
     pub flagged: bool,
     #[serde(default)]
+    pub pinned_status: bool,
+    #[serde(default)]
     pub note: String,
     #[serde(default)]
     pub updated_rev: u64,
@@ -62,6 +134,7 @@ impl Truck {
             tags: Vec::new(),
             status: TruckStatus::Active,
             flagged: false,
+            pinned_status: false,
             note: String::new(),
             updated_rev: 0,
         }
@@ -128,6 +201,11 @@ pub struct DispatchSettings {
     pub ntfy_priority: u8,
     pub ntfy_lead_minutes: u16,
     pub ntfy_timezone: String,
+    pub hidden_issue_codes: Vec<String>,
+    #[serde(default)]
+    pub alert_severity_order: Vec<String>,
+    #[serde(default)]
+    pub alert_colors: BTreeMap<String, String>,
 }
 
 impl Default for DispatchSettings {
@@ -149,6 +227,9 @@ impl Default for DispatchSettings {
             ntfy_priority: 5,
             ntfy_lead_minutes: 0,
             ntfy_timezone: "America/Chicago".to_string(),
+            hidden_issue_codes: Vec::new(),
+            alert_severity_order: Vec::new(),
+            alert_colors: BTreeMap::new(),
         }
     }
 }
@@ -189,6 +270,8 @@ pub struct AssignmentRow {
     pub locked: bool,
     #[serde(default)]
     pub exception_stamp: String,
+    #[serde(default)]
+    pub alert_muted: bool,
 }
 
 impl AssignmentRow {
@@ -213,6 +296,7 @@ impl AssignmentRow {
             priority_tour,
             locked: false,
             exception_stamp: String::new(),
+            alert_muted: false,
         }
     }
 

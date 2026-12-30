@@ -7,9 +7,9 @@ use serde::Serialize;
 use tauri::{AppHandle, State};
 use yardshift_core::{
     can_reuse_pair, check_truck_eligibility, format_copy_trucks, format_spare_list, free_spares,
-    import_legacy_v05_json, list_backups as core_list_backups, parse_issue_report_with_options,
-    parse_sheet, plan_assignments, restore_backup as core_restore_backup,
-    spare_choices as core_spare_choices, validate_issues, AssignmentRow, DaySchedule,
+    import_legacy_v05_json, list_backups as core_list_backups, parse_issue_report_detailed,
+    parse_sheet, plan_assignments_with_context, restore_backup as core_restore_backup,
+    spare_choices as core_spare_choices, validate_issues_for_date, AssignmentRow, DaySchedule,
     DispatchSettings, FleetData, IssueSeverity, PasteMode, PendingReactivation, RowIssue, Truck,
     TruckStatus,
 };
@@ -92,14 +92,18 @@ fn validate_date(date: &str) -> Result<NaiveDate, String> {
         .map_err(|_| format!("Invalid date '{date}'. Expected YYYY-MM-DD."))
 }
 
-fn previous_day_rows(data: &FleetData, date: NaiveDate) -> Vec<AssignmentRow> {
-    let prev_key = (date - chrono::Duration::days(1))
-        .format("%Y-%m-%d")
-        .to_string();
-    data.days
-        .get(&prev_key)
-        .map(|d| d.rows.clone())
-        .unwrap_or_default()
+fn recent_days_rows(data: &FleetData, date: NaiveDate, lookback: i64) -> Vec<Vec<AssignmentRow>> {
+    (1..=lookback)
+        .map(|offset| {
+            let key = (date - chrono::Duration::days(offset))
+                .format("%Y-%m-%d")
+                .to_string();
+            data.days
+                .get(&key)
+                .map(|d| d.rows.clone())
+                .unwrap_or_default()
+        })
+        .collect()
 }
 
 fn build_day_view(date: &str, data: &FleetData, can_undo: bool) -> DayViewResponse {
@@ -108,7 +112,8 @@ fn build_day_view(date: &str, data: &FleetData, can_undo: bool) -> DayViewRespon
         .get(date)
         .map(|d| d.rows.clone())
         .unwrap_or_default();
-    let issues = validate_issues(&rows, &data.fleet, &data.settings);
+    let board_date = NaiveDate::parse_from_str(date, "%Y-%m-%d").ok();
+    let issues = validate_issues_for_date(&rows, &data.fleet, &data.settings, board_date);
     let spares = free_spares(&rows, &data.fleet);
     let spare_sleepers = spares
         .iter()
@@ -325,6 +330,57 @@ pub async fn delete_assignment_row(
 }
 
 #[tauri::command]
+pub async fn set_rows_alert_muted(
+    state: State<'_, AppState>,
+    date: String,
+    row_indices: Vec<usize>,
+    muted: bool,
+) -> Result<DayViewResponse, String> {
+    validate_date(&date)?;
+    let date_key = date.trim().to_string();
+    let (latest_opt, view) = {
+        let mut inner = state.lock_inner()?;
+        let row_count = inner
+            .data
+            .days
+            .get(&date_key)
+            .map(|d| d.rows.len())
+            .unwrap_or(0);
+        let valid_indices: Vec<usize> = row_indices
+            .into_iter()
+            .filter(|idx| *idx < row_count)
+            .collect();
+        let any_change = inner.data.days.get(&date_key).is_some_and(|d| {
+            valid_indices
+                .iter()
+                .any(|&i| d.rows[i].alert_muted != muted)
+        });
+        if !any_change {
+            let view = build_day_view(&date_key, &inner.data, !inner.undo_stack.is_empty());
+            (None, view)
+        } else {
+            AppState::push_undo(&mut inner);
+            let device_id = inner.identity.device_id().to_string();
+            let new_rev = inner.data.revision.saturating_add(1);
+            if let Some(day) = inner.data.days.get_mut(&date_key) {
+                for idx in valid_indices {
+                    day.rows[idx].alert_muted = muted;
+                }
+                touch_day(day, new_rev);
+            }
+            AppState::bump_revision(&mut inner.data, &device_id);
+            state.persist_data(&mut inner.data)?;
+            let view = build_day_view(&date_key, &inner.data, !inner.undo_stack.is_empty());
+            (Some(inner.data.clone()), view)
+        }
+    };
+    if let Some(latest) = latest_opt {
+        state.sync_data_to_server(latest).await;
+    }
+    Ok(view)
+}
+
+#[tauri::command]
 pub async fn write_clipboard_text(app: AppHandle, text: String) -> Result<(), String> {
     use tauri_plugin_clipboard_manager::ClipboardExt;
     tauri::async_runtime::spawn_blocking(move || {
@@ -438,15 +494,19 @@ pub async fn swap_or_replace(
         let current_target_unit = target_row.truck.trim().to_uppercase();
 
         if !normalized_unit.is_empty() {
-            if let Some(issue) = check_truck_eligibility(
-                &target_row,
-                &normalized_unit,
-                &inner.data.fleet,
-                &inner.data.settings,
-                false,
-            ) {
-                if issue.code == "sleeper_required" {
-                    if !allow_exception {
+            if !inner.data.fleet.contains_key(&normalized_unit) {
+                return Err(format!("{normalized_unit}: Unknown truck"));
+            }
+
+            if !allow_exception {
+                if let Some(issue) = check_truck_eligibility(
+                    &target_row,
+                    &normalized_unit,
+                    &inner.data.fleet,
+                    &inner.data.settings,
+                    false,
+                ) {
+                    if issue.code == "sleeper_required" {
                         let view =
                             build_day_view(&date_key, &inner.data, !inner.undo_stack.is_empty());
                         return Ok(SwapOrReplaceResult {
@@ -460,9 +520,9 @@ pub async fn swap_or_replace(
                             ),
                             day: view,
                         });
+                    } else {
+                        return Err(format!("{normalized_unit}: {}", issue.message));
                     }
-                } else {
-                    return Err(format!("{normalized_unit}: {}", issue.message));
                 }
             }
 
@@ -555,6 +615,10 @@ pub async fn swap_or_replace(
                 reason: None,
                 message: if source_row_index.is_some() {
                     "Rows swapped.".to_string()
+                } else if normalized_unit.is_empty() {
+                    "Unassigned truck.".to_string()
+                } else if allow_exception {
+                    format!("Force-assigned {normalized_unit}.")
                 } else {
                     format!("Assigned {normalized_unit}.")
                 },
@@ -605,13 +669,15 @@ pub async fn auto_assign(
         if existing.is_empty() {
             return Err(format!("No rows to assign for {date_key}."));
         }
-        let yesterday = previous_day_rows(&inner.data, parsed_date);
-        let assigned = plan_assignments(
+        let recent = recent_days_rows(&inner.data, parsed_date, 3);
+        let recent_refs: Vec<&[AssignmentRow]> = recent.iter().map(Vec::as_slice).collect();
+        let assigned = plan_assignments_with_context(
             &existing,
             &inner.data.fleet,
-            &yesterday,
+            &recent_refs,
             &inner.data.settings,
             fill_gaps,
+            Some(parsed_date),
         );
 
         AppState::push_undo(&mut inner);
@@ -669,6 +735,11 @@ pub async fn parse_and_apply_sheet(
 pub struct PreviewImportIssuesResult {
     pub reactivations: Vec<PendingReactivation>,
     pub changes_count: usize,
+    pub on_hold_count: usize,
+    pub down_count: usize,
+    pub flagged_count: usize,
+    pub unknown_count: usize,
+    pub pinned_kept_count: usize,
 }
 
 #[tauri::command]
@@ -677,7 +748,7 @@ pub fn preview_import_issues(
     text: String,
 ) -> Result<PreviewImportIssuesResult, String> {
     let inner = state.lock_inner()?;
-    let (_, changes, reactivations) = parse_issue_report_with_options(
+    let (_, changes, reactivations, counts) = parse_issue_report_detailed(
         &text,
         &inner.data.fleet,
         &inner.data.settings,
@@ -687,6 +758,11 @@ pub fn preview_import_issues(
     Ok(PreviewImportIssuesResult {
         reactivations,
         changes_count: changes.len(),
+        on_hold_count: counts.on_hold_count,
+        down_count: counts.down_count,
+        flagged_count: counts.flagged_count,
+        unknown_count: counts.unknown_count,
+        pinned_kept_count: counts.pinned_kept_count,
     })
 }
 
@@ -695,15 +771,24 @@ pub async fn import_issues(
     state: State<'_, AppState>,
     text: String,
     keep_blocked_ids: Option<Vec<String>>,
+    pin_blocked_ids: Option<Vec<String>>,
 ) -> Result<ImportIssuesResult, String> {
-    let keep_blocked: std::collections::HashSet<String> = keep_blocked_ids
+    let pin_blocked: std::collections::HashSet<String> = pin_blocked_ids
         .unwrap_or_default()
         .iter()
         .map(|id| id.trim().to_uppercase())
+        .filter(|id| !id.is_empty())
         .collect();
+    let mut keep_blocked: std::collections::HashSet<String> = keep_blocked_ids
+        .unwrap_or_default()
+        .iter()
+        .map(|id| id.trim().to_uppercase())
+        .filter(|id| !id.is_empty())
+        .collect();
+    keep_blocked.extend(pin_blocked.iter().cloned());
     let (latest, changes, can_undo) = {
         let mut inner = state.lock_inner()?;
-        let (updated_fleet, changes, _) = parse_issue_report_with_options(
+        let (updated_fleet, changes, _, _) = parse_issue_report_detailed(
             &text,
             &inner.data.fleet,
             &inner.data.settings,
@@ -716,6 +801,11 @@ pub async fn import_issues(
         let new_rev = inner.data.revision.saturating_add(1);
 
         let mut fleet = updated_fleet;
+        for id in &pin_blocked {
+            if let Some(truck) = fleet.get_mut(id) {
+                truck.pinned_status = true;
+            }
+        }
         for (id, truck) in fleet.iter_mut() {
             let changed = inner
                 .data

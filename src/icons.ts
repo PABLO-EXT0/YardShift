@@ -34,7 +34,9 @@ export type IconName =
   | 'arrowUp'
   | 'arrowDown'
   | 'settings'
-  | 'backup';
+  | 'backup'
+  | 'bell'
+  | 'bellOff';
 
 const PATHS: Record<Exclude<IconName, 'logo'>, string> = {
   board:
@@ -91,6 +93,10 @@ const PATHS: Record<Exclude<IconName, 'logo'>, string> = {
     '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 0 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5v.2a2 2 0 0 1-4 0v-.2a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 0 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 0 1 0-4h.2a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 0 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3h.1a1.6 1.6 0 0 0 1-1.5V3a2 2 0 0 1 4 0v.2a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 0 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1a1.6 1.6 0 0 0 1.5 1h.2a2 2 0 0 1 0 4h-.2a1.6 1.6 0 0 0-1.5 1z"/>',
   backup:
     '<path d="M5 12a7 7 0 1 0 2.1-5L4.5 9.5"/><path d="M4.5 4.8v4.7h4.7"/><path d="M12 8.2V12l2.6 1.8"/>',
+  bell:
+    '<path d="M6.5 16.5h11l-1.5-2.2V10a4 4 0 0 0-8 0v4.3z"/><path d="M10 19a2 2 0 0 0 4 0"/>',
+  bellOff:
+    '<path d="M9.6 6.2A4 4 0 0 1 16 9.5V11"/><path d="M17.5 16.5H6.5l1.5-2.2V10a4 4 0 0 1 .4-1.7"/><path d="M10 19a2 2 0 0 0 4 0"/><path d="M4 4l16 16"/>',
 };
 
 // Fix arrowDown path (was symmetric typo check — ensure clean downward chevron)

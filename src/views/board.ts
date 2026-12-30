@@ -1,9 +1,11 @@
-// Assignments board view — Overpass hero, canyon canvas, amber summary card,
+// Assignments board view — Aurora Spotlight Deck hero, telemetry strip,
 // pointer drag-and-drop with full FxOverlay, + Add row composer, and spare rack.
 
+import { getAlertColor, getAlertRank } from '../api';
 import {
   openCalendarPopover,
   openConfirmExceptionModal,
+  openForceAssignAssetModal,
   openPasteSheetModal,
   openQuickReplaceMenu,
   openRowComposerModal,
@@ -12,12 +14,14 @@ import { icon } from '../icons';
 import { CanyonScene } from '../motion/canyon';
 import type { FxOverlay } from '../motion/fx';
 import {
+  clearBoardRowSelection,
   computeBoardCounts,
   doAutoAssign,
   doCopySpares,
   doCopyTrucks,
   doReorderRow,
   doDeleteRow,
+  doSetRowsAlertMuted,
   doSwapOrReplace,
   doUndo,
   doUpdateRow,
@@ -25,7 +29,7 @@ import {
   filterBoardRows,
   formatDateHeading,
   formatDatePill,
-  getRowSeverity,
+  getCarryoverDateLabel,
   initials,
   isEmptyYard,
   selectRow,
@@ -33,6 +37,7 @@ import {
   setSearch,
   state,
   stepDate,
+  toggleBoardRowSelection,
 } from '../state/store';
 import type { BoardFilter } from '../state/store';
 import { renderOnboarding } from './onboarding';
@@ -143,7 +148,7 @@ export function renderBoardView(container: HTMLElement, fx: FxOverlay): void {
   const snap = state.snapshot;
   if (!snap) {
     if (!container.querySelector('[data-board-shell="1"]')) {
-      container.innerHTML = `<div class="panel"><div class="empty-state"><p class="empty-desc">Loading schedule...</p></div></div>`;
+      container.innerHTML = `<div class="panel au-spot"><div class="empty-state"><p class="empty-desc">Loading schedule...</p></div></div>`;
     }
     return;
   }
@@ -177,19 +182,18 @@ function mountBoardShell(container: HTMLElement, fx: FxOverlay): HTMLElement {
   destroyBoardView();
   container.innerHTML = `
     <div class="board-shell" data-board-shell="1">
-    <div class="hero-grid">
-      <section class="canyon-hero" aria-label="Schedule header">
-        <canvas class="canyon-canvas" id="board-canyon-canvas"></canvas>
-        <div class="canyon-overlay">
+    <section class="aurora-hero au-spot" aria-label="Aurora Dispatch Deck">
+      <div class="aurora-ribbon" aria-hidden="true"></div>
+      <div class="aurora-hero-inner">
+        <div class="aurora-hero-main">
           <div class="canyon-brand-line">
             ${icon('truck', 15)}
-            <span>Dispatch board</span>
+            <span>Aurora Dispatch Deck</span>
             <span style="opacity:.5;">·</span>
             <span class="tabular" id="hero-date-iso"></span>
           </div>
-          <div>
-            <h1 class="canyon-title" id="hero-title"></h1>
-          </div>
+          <h1 class="canyon-title" id="hero-title"></h1>
+          <p class="aurora-hero-subtitle" id="hero-subtitle"></p>
           <div class="date-controls">
             <button type="button" class="date-pill" id="btn-prev-day" aria-label="Previous day" style="padding:0 10px;">
               ${icon('chevronLeft', 15)}
@@ -204,27 +208,50 @@ function mountBoardShell(container: HTMLElement, fx: FxOverlay): HTMLElement {
             </button>
           </div>
         </div>
-      </section>
 
-      <aside class="summary-card-amber" aria-label="Assigned trucks summary">
-        <div class="summary-label">Assigned trucks</div>
-        <div class="summary-body">
-          <div class="summary-figure">
-            <span class="big" id="sum-big">0</span>
-            <span class="total" id="sum-total"></span>
+        <aside class="summary-card-amber au-spot" aria-label="Assigned trucks summary">
+          <div class="summary-label">Assigned trucks</div>
+          <div class="summary-body">
+            <div class="summary-figure">
+              <span class="big" id="sum-big">0</span>
+              <span class="total" id="sum-total"></span>
+            </div>
+            <div class="summary-bars" id="sum-bars" aria-hidden="true">
+              ${Array.from({ length: 7 }, () => '<span class="summary-bar" style="height:18px;"></span>').join('')}
+            </div>
           </div>
-          <div class="summary-bars" id="sum-bars" aria-hidden="true">
-            ${Array.from({ length: 7 }, () => '<span class="summary-bar" style="height:18px;"></span>').join('')}
-          </div>
-        </div>
-        <div class="summary-meta" id="sum-meta"></div>
-      </aside>
+          <div class="summary-meta" id="sum-meta"></div>
+        </aside>
+      </div>
+    </section>
+
+    <div class="horizon-kpi-strip" id="board-kpi-strip" aria-label="Board telemetry">
+      <div class="horizon-kpi-card au-spot is-neutral" id="kpi-card-rolled" role="status">
+        <div class="kpi-label">Rolled</div>
+        <div class="kpi-value tabular" id="kpi-val-rolled">0</div>
+        <div class="kpi-sub">Carry-over runs</div>
+      </div>
+      <button type="button" class="horizon-kpi-card au-spot is-neutral" id="kpi-card-gaps" data-kpi-filter="unassigned" style="text-align:left;text-decoration:none;cursor:pointer;">
+        <div class="kpi-label">Open gaps</div>
+        <div class="kpi-value tabular" id="kpi-val-gaps">0</div>
+        <div class="kpi-sub">Rows needing a truck</div>
+      </button>
+      <div class="horizon-kpi-card au-spot is-mint" id="kpi-card-spares" role="status">
+        <div class="kpi-label">Clean spares</div>
+        <div class="kpi-value tabular" id="kpi-val-spares">0</div>
+        <div class="kpi-sub" id="kpi-sub-spares">Ready to dispatch</div>
+      </div>
+      <button type="button" class="horizon-kpi-card au-spot is-neutral" id="kpi-card-attention" data-kpi-action="attention" style="text-align:left;text-decoration:none;cursor:pointer;">
+        <div class="kpi-label">Needs attention</div>
+        <div class="kpi-value tabular" id="kpi-val-attention">0</div>
+        <div class="kpi-sub">Errors &amp; warnings</div>
+      </button>
     </div>
 
     <div id="board-counters" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px;" role="tablist" aria-label="Filter assignments"></div>
 
     <div class="board-grid">
-      <section class="panel" aria-label="Driver assignments">
+      <section class="panel au-spot" aria-label="Driver assignments">
         <div class="panel-header">
           <div class="panel-title-group">
             <h2 class="panel-title">Assignments</h2>
@@ -281,6 +308,23 @@ function mountBoardShell(container: HTMLElement, fx: FxOverlay): HTMLElement {
           </div>
         </div>
 
+        <div class="board-multiselect-bar" id="board-multiselect-bar" hidden role="region" aria-label="Selected rows actions">
+          <span class="multiselect-count tabular" id="multiselect-count"></span>
+          <div class="multiselect-actions">
+            <button type="button" class="btn btn-sm" id="btn-bulk-mute-alerts">
+              ${icon('bellOff', 13)}
+              <span>Mute arrival alerts</span>
+            </button>
+            <button type="button" class="btn btn-sm" id="btn-bulk-restore-alerts">
+              ${icon('bell', 13)}
+              <span>Restore alerts</span>
+            </button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-bulk-clear-selection">
+              <span>Clear selection</span>
+            </button>
+          </div>
+        </div>
+
         <div class="board-columns" role="row">
           <span>#</span>
           <span>Driver</span>
@@ -295,7 +339,7 @@ function mountBoardShell(container: HTMLElement, fx: FxOverlay): HTMLElement {
       </section>
 
       <aside style="display:flex;flex-direction:column;gap:16px;">
-        <section class="panel spare-rack" aria-label="Spare trucks">
+        <section class="panel au-spot spare-rack" aria-label="Spare trucks">
           <div class="panel-header" style="padding:14px 16px;">
             <div class="panel-title-group">
               <h2 class="panel-title" style="font-size:15px;">Spare trucks</h2>
@@ -315,21 +359,6 @@ function mountBoardShell(container: HTMLElement, fx: FxOverlay): HTMLElement {
       </aside>
     </div>
 
-    <button
-      type="button"
-      class="btn btn-primary ys-mobile-fab"
-      id="mobile-fab-add-row"
-      aria-label="Add assignment row"
-      style="display:none;position:fixed;right:16px;bottom:calc(var(--bottomnav-h) + 16px);z-index:180;height:48px;padding:0 18px;border-radius:999px;box-shadow:0 8px 24px rgba(0,0,0,0.45);"
-    >
-      ${icon('plus', 18)}
-      <span>Add row</span>
-    </button>
-    <style>
-      @media (max-width: 860px) {
-        .ys-mobile-fab { display: inline-flex !important; }
-      }
-    </style>
     </div>
   `;
 
@@ -356,6 +385,22 @@ function bindShell(shell: HTMLElement, fx: FxOverlay): void {
     state.boardFilter = (e.target as HTMLSelectElement).value as BoardFilter;
     window.dispatchEvent(new CustomEvent('ys:render'));
   });
+  q('#board-kpi-strip')?.addEventListener('click', (e) => {
+    const filterBtn = (e.target as HTMLElement).closest('[data-kpi-filter]') as HTMLElement | null;
+    if (filterBtn) {
+      setBoardFilter(filterBtn.dataset.kpiFilter as BoardFilter);
+      return;
+    }
+    const actionBtn = (e.target as HTMLElement).closest('[data-kpi-action="attention"]');
+    if (actionBtn) {
+      const att = q('#attention-list');
+      if (att && att.children.length > 0) {
+        att.scrollIntoView({ behavior: state.reduceMotion ? 'auto' : 'smooth', block: 'center' });
+      } else {
+        setBoardFilter('errors');
+      }
+    }
+  });
   q('#board-counters')?.addEventListener('click', (e) => {
     const btn = (e.target as HTMLElement).closest('[data-counter-filter]') as HTMLElement | null;
     if (btn) setBoardFilter(btn.dataset.counterFilter as BoardFilter);
@@ -364,13 +409,19 @@ function bindShell(shell: HTMLElement, fx: FxOverlay): void {
   q('#btn-add-row')?.addEventListener('click', () => {
     openRowComposerModal({ mode: 'add', insertAfterIndex: state.selectedRowIndex });
   });
-  q('#mobile-fab-add-row')?.addEventListener('click', () => {
-    openRowComposerModal({ mode: 'add', insertAfterIndex: state.selectedRowIndex });
-  });
   q('#btn-paste-sheet')?.addEventListener('click', () => openPasteSheetModal('table'));
   q('#btn-auto-assign')?.addEventListener('click', () => void doAutoAssign(true));
   q('#btn-copy-trucks')?.addEventListener('click', () => void doCopyTrucks());
   q('#btn-copy-spares')?.addEventListener('click', () => void doCopySpares());
+  q('#btn-bulk-mute-alerts')?.addEventListener('click', () => {
+    void doSetRowsAlertMuted(Array.from(state.selectedRowIndices), true);
+  });
+  q('#btn-bulk-restore-alerts')?.addEventListener('click', () => {
+    void doSetRowsAlertMuted(Array.from(state.selectedRowIndices), false);
+  });
+  q('#btn-bulk-clear-selection')?.addEventListener('click', () => {
+    clearBoardRowSelection();
+  });
 
   const list = q('#board-list') as HTMLElement;
 
@@ -417,12 +468,27 @@ function bindShell(shell: HTMLElement, fx: FxOverlay): void {
     }
     const rowEl = rowOf(target);
     if (!rowEl || target.closest('button')) return;
-    selectRow(Number(rowEl.dataset.rowIndex));
+    const idx = Number(rowEl.dataset.rowIndex);
+    const hitIndex = target.closest('[data-row-drag-handle], .row-index');
+    if (hitIndex || e.ctrlKey || e.metaKey || e.shiftKey) {
+      toggleBoardRowSelection(idx, { multi: e.ctrlKey || e.metaKey, range: e.shiftKey });
+      return;
+    }
+    selectRow(idx);
   });
   list.addEventListener('dblclick', (e) => {
-    const rowEl = rowOf(e.target);
-    if (!rowEl || (e.target as HTMLElement).closest('button')) return;
-    openRowComposerModal({ mode: 'edit', rowIndex: Number(rowEl.dataset.rowIndex) });
+    const target = e.target as HTMLElement;
+    const rowEl = rowOf(target);
+    if (!rowEl) return;
+    const idx = Number(rowEl.dataset.rowIndex);
+    if (target.closest('.truck-pill, [data-truck-cell]')) {
+      e.preventDefault();
+      e.stopPropagation();
+      openForceAssignAssetModal(idx);
+      return;
+    }
+    if (target.closest('button')) return;
+    openRowComposerModal({ mode: 'edit', rowIndex: idx });
   });
   list.addEventListener('keydown', (e) => {
     const rowEl = rowOf(e.target);
@@ -497,12 +563,25 @@ function bindShell(shell: HTMLElement, fx: FxOverlay): void {
 }
 
 function applySelection(shell: HTMLElement, idx: number | null): void {
+  const multi = state.selectedRowIndices;
   shell.querySelectorAll('.board-row').forEach((el) => {
     const rowEl = el as HTMLElement;
-    const on = idx !== null && Number(rowEl.dataset.rowIndex) === idx;
+    const rowIdx = Number(rowEl.dataset.rowIndex);
+    const on = idx !== null && rowIdx === idx;
+    const inMulti = multi.has(rowIdx);
     rowEl.classList.toggle('is-selected', on);
-    rowEl.setAttribute('aria-selected', on ? 'true' : 'false');
+    rowEl.classList.toggle('row-selected', inMulti);
+    rowEl.setAttribute('aria-selected', on || inMulti ? 'true' : 'false');
   });
+  const bar = shell.querySelector('#board-multiselect-bar') as HTMLElement | null;
+  if (bar) {
+    const count = multi.size;
+    bar.hidden = count === 0;
+    const countEl = bar.querySelector('#multiselect-count');
+    if (countEl) {
+      countEl.textContent = `${count} row${count === 1 ? '' : 's'} selected`;
+    }
+  }
 }
 
 function buildRowsHtml(
@@ -532,10 +611,10 @@ function buildRowsHtml(
   }
   return filtered
     .map(({ row, index, issues }) => {
-      const sev = getRowSeverity(issues);
       const truckId = row.truck.trim().toUpperCase();
       const truck = truckId ? snap.data.fleet[truckId] : undefined;
       const isFlash = state.swapFlashRows.has(index);
+      const carryoverLabel = getCarryoverDateLabel(row.route, snap.date);
       const statusBadge = (() => {
         if (issues.length === 0) {
           return `<span class="badge status-badge badge-mint" title="Ready">${icon('check', 12)}<span class="badge-text">Ready</span></span>`;
@@ -543,21 +622,20 @@ function buildRowsHtml(
         const first = issues[0];
         const fullTitle = issues.map((i) => i.message).join(' · ');
         const compactLabel = first.message.split(/\s*[•·]\s*/)[0]?.trim() || first.message;
-        const cls =
-          sev === 'error' ? 'badge-danger' : sev === 'warning' ? 'badge-amber' : 'badge-neutral';
-        return `<span class="badge status-badge ${cls}" title="${escapeHtml(fullTitle)}">${icon('alert', 12)}<span class="badge-text">${escapeHtml(compactLabel)}</span></span>`;
+        const color = getAlertColor(first.code, first.severity, snap.data.settings);
+        return `<span class="badge status-badge badge-alert-${color}" title="${escapeHtml(fullTitle)}">${icon('alert', 12)}<span class="badge-text">${escapeHtml(compactLabel)}</span></span>`;
       })();
 
       return `
                 <div
-                  class="board-row${row.locked ? ' is-locked' : ''}${isFlash ? ' is-swap-flash' : ''}"
+                  class="board-row au-spot${row.locked ? ' is-locked' : ''}${carryoverLabel ? ' row-carryover' : ''}${state.selectedRowIndices.has(index) ? ' row-selected' : ''}${isFlash ? ' is-swap-flash' : ''}"
                   data-row-index="${index}"
                   data-row-key="${escapeHtml(`${row.name}\u0001${row.time}\u0001${row.route}`)}"
                   role="listitem"
-                  aria-selected="false"
+                  aria-selected="${state.selectedRowIndices.has(index) ? 'true' : 'false'}"
                   tabindex="0"
                 >
-                  <span class="row-index row-drag-handle" data-row-drag-handle="${index}" title="Drag to reorder row" aria-label="Drag to reorder row ${index + 1}">
+                  <span class="row-index row-drag-handle" data-row-drag-handle="${index}" title="Click to select, drag to reorder row" aria-label="Select or drag to reorder row ${index + 1}">
                     <span class="row-num">${index + 1}</span>
                     <span class="row-grip">${icon('grip', 13)}</span>
                   </span>
@@ -565,18 +643,25 @@ function buildRowsHtml(
                     <span class="driver-avatar" aria-hidden="true">${escapeHtml(initials(row.name))}</span>
                     <div style="min-width:0;">
                       <div class="driver-name">${escapeHtml(row.name || 'Unnamed driver')}</div>
-                      ${row.locked ? `<span style="font-size:11px;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">${icon('lock', 10)} Locked</span>` : ''}
+                      ${
+                        row.locked || row.alert_muted
+                          ? `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                              ${row.locked ? `<span style="font-size:11px;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">${icon('lock', 10)} Locked</span>` : ''}
+                              ${row.alert_muted ? `<span class="badge badge-muted-alert" title="Arrival alert muted">${icon('bellOff', 10)}<span>Alert off</span></span>` : ''}
+                            </div>`
+                          : ''
+                      }
                     </div>
                   </div>
-                  <div class="truck-cell">
+                  <div class="truck-cell" data-truck-cell>
                     <button
                       type="button"
                       class="truck-pill${truckId ? '' : ' is-empty'}"
                       data-drag-row="${index}"
                       data-truck-pill
                       data-truck-id="${escapeHtml(truckId)}"
-                      aria-label="${truckId ? `Drag truck ${truckId}` : 'Unassigned truck slot'}"
-                      title="${truckId ? 'Drag onto another row to swap' : 'Drop a truck here'}"
+                      aria-label="${truckId ? `Drag truck ${truckId} or double-click to change` : 'Unassigned truck slot — double-click to pick asset'}"
+                      title="${truckId ? 'Drag to swap · Double-click to pick or force-assign' : 'Drop a truck here · Double-click to pick or force-assign'}"
                     >
                       ${icon(truckId ? 'grip' : 'plus', 13)}
                       <span>${escapeHtml(truckId || 'Assign')}</span>
@@ -587,6 +672,7 @@ function buildRowsHtml(
                   <div class="route-cell">
                     <span class="route-text" title="${escapeHtml(row.route)}">${escapeHtml(row.route || '—')}</span>
                     ${row.priority_tour ? `<span class="badge badge-violet" style="height:20px;font-size:10px;padding:0 6px;">PRI</span>` : ''}
+                    ${carryoverLabel ? `<span class="badge badge-carryover">Carry-over ${escapeHtml(carryoverLabel)}</span>` : ''}
                   </div>
                   <div class="status-cell">${statusBadge}</div>
                   <div class="actions-cell" style="display:flex;justify-content:flex-end;gap:2px;">
@@ -608,7 +694,12 @@ function updateBoardView(shell: HTMLElement): void {
   const filtered = filterBoardRows(snap, state.boardFilter, state.search);
   const attentionRows = snap.rows
     .map((row, index) => ({ row, index, issues: snap.issues[index] ?? [] }))
-    .filter(({ issues }) => issues.some((i) => i.severity === 'Error' || i.severity === 'Warning'));
+    .filter(({ issues }) => issues.length > 0 && issues.some((i) => i.severity === 'Error' || i.severity === 'Warning'))
+    .sort((a, b) => {
+      const ra = getAlertRank(a.issues[0].code, snap.data.settings);
+      const rb = getAlertRank(b.issues[0].code, snap.data.settings);
+      return ra !== rb ? ra - rb : a.index - b.index;
+    });
 
   const dateChanged = mountedDate !== state.date;
   const firstMount = mountedDate === '';
@@ -621,8 +712,12 @@ function updateBoardView(shell: HTMLElement): void {
     if (el && el.textContent !== text) el.textContent = text;
   };
   setText('#hero-date-iso', state.date);
-  setText('#hero-title', formatDateHeading(state.date));
+  setText('#hero-title', `${formatDateHeading(state.date)} assignments`);
   setText('#hero-date-pill', formatDatePill(state.date));
+  setText(
+    '#hero-subtitle',
+    `${counts.assigned}/${counts.total} rolled · ${counts.spares} spare${counts.spares === 1 ? '' : 's'} ready · Double-click any unit chip to force-assign`
+  );
 
   // Summary
   const pct = counts.total > 0 ? Math.round((counts.assigned / counts.total) * 100) : 0;
@@ -640,6 +735,24 @@ function updateBoardView(shell: HTMLElement): void {
     `${counts.spares} spare${counts.spares === 1 ? '' : 's'} · ${counts.spareSleepers} sleeper${counts.spareSleepers === 1 ? '' : 's'} · ${counts.unassigned} open`
   );
 
+  // Horizon KPI strip
+  const cleanSpares = snap.spares.filter((id) => !snap.data.fleet[id]?.flagged).length;
+  const setKpiTone = (sel: string, tone: 'sky' | 'amber' | 'mint' | 'rose' | 'neutral'): void => {
+    const el = q(sel);
+    if (!el) return;
+    el.classList.remove('is-sky', 'is-amber', 'is-mint', 'is-rose', 'is-neutral');
+    el.classList.add(`is-${tone}`);
+  };
+  setText('#kpi-val-rolled', String(counts.carryover));
+  setKpiTone('#kpi-card-rolled', counts.carryover > 0 ? 'sky' : 'neutral');
+  setText('#kpi-val-gaps', String(counts.unassigned));
+  setKpiTone('#kpi-card-gaps', counts.unassigned > 0 ? 'amber' : 'neutral');
+  setText('#kpi-val-spares', String(cleanSpares));
+  setText('#kpi-sub-spares', `${counts.spares} total · ${counts.spareSleepers} sleeper${counts.spareSleepers === 1 ? '' : 's'}`);
+  setKpiTone('#kpi-card-spares', cleanSpares > 0 ? 'mint' : 'amber');
+  setText('#kpi-val-attention', String(attentionRows.length));
+  setKpiTone('#kpi-card-attention', counts.errors > 0 ? 'rose' : attentionRows.length > 0 ? 'amber' : 'neutral');
+
   // Counters
   const countersHtml = [
     counterChip('all', 'All rows', counts.total, 'neutral'),
@@ -656,7 +769,10 @@ function updateBoardView(shell: HTMLElement): void {
     if (el) el.innerHTML = countersHtml;
   }
 
-  setText('#board-count-meta', `${filtered.length} of ${counts.total} shown`);
+  setText(
+    '#board-count-meta',
+    `${filtered.length} of ${counts.total} shown${counts.carryover > 0 ? ` · ${counts.carryover} carry-over` : ''}`
+  );
   const sel = q('#board-filter-select') as HTMLSelectElement | null;
   if (sel && sel.value !== state.boardFilter) sel.value = state.boardFilter;
   const search = q('#board-search-input') as HTMLInputElement | null;
@@ -708,7 +824,7 @@ function updateBoardView(shell: HTMLElement): void {
             const t = snap.data.fleet[id];
             return `
                   <div
-                    class="spare-card"
+                    class="spare-card au-spot"
                     data-drag-spare="${escapeHtml(id)}"
                     role="button"
                     tabindex="0"
@@ -741,28 +857,31 @@ function updateBoardView(shell: HTMLElement): void {
   const attentionHtml =
     attentionRows.length > 0
       ? `
-        <section class="panel" aria-label="Needs attention">
+        <section class="panel au-spot" aria-label="Needs attention">
           <div class="panel-header" style="padding:14px 16px;">
             <h2 class="panel-title" style="font-size:15px;">Needs attention</h2>
             <span class="badge badge-amber">${attentionRows.length}</span>
           </div>
-          <div style="display:flex;flex-direction:column;padding:8px;">
+          <div class="attention-scroll">
             ${attentionRows
-              .slice(0, 8)
               .map(({ row, index, issues }) => {
-                const isErr = issues.some((i) => i.severity === 'Error');
+                const first = issues[0];
+                const color = getAlertColor(first.code, first.severity, snap.data.settings);
                 return `
               <button
                 type="button"
                 class="menu-item"
                 data-jump-row="${index}"
-                style="height:auto;padding:8px 10px;align-items:flex-start;justify-content:space-between;gap:8px;"
+                style="height:auto;padding:10px 12px;line-height:1.35;align-items:flex-start;justify-content:space-between;gap:10px;text-decoration:none;border:1px solid transparent;border-radius:10px;"
               >
-                <span style="min-width:0;">
-                  <div style="font-size:13px;font-weight:500;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(row.name || `Row ${index + 1}`)}</div>
-                  <div style="font-size:11px;color:${isErr ? 'var(--danger)' : 'var(--amber-warn)'};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(issues[0]?.message ?? '')}</div>
+                <span style="flex:1;min-width:0;overflow:hidden;display:flex;align-items:flex-start;gap:9px;">
+                  <span class="alert-dot" style="background:var(--alert-${color});margin-top:6px;flex-shrink:0;" aria-hidden="true"></span>
+                  <span style="flex:1;min-width:0;overflow:hidden;display:flex;flex-direction:column;gap:2px;">
+                    <span style="font-size:13px;font-weight:600;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(row.name || `Row ${index + 1}`)}</span>
+                    <span style="font-size:11.5px;color:var(--alert-${color});overflow:hidden;text-overflow:ellipsis;word-break:break-word;">${escapeHtml(first?.message ?? '')}</span>
+                  </span>
                 </span>
-                <span class="mono" style="font-size:11px;color:var(--text-muted);">#${index + 1}</span>
+                <span class="mono" style="flex-shrink:0;font-size:11px;color:var(--text-muted);margin-top:2px;">#${index + 1}</span>
               </button>`;
               })
               .join('')}
@@ -825,7 +944,7 @@ function counterChip(id: BoardFilter, label: string, count: number, tone: string
       data-counter-filter="${id}"
       role="tab"
       aria-selected="${active ? 'true' : 'false'}"
-      style="cursor:pointer;border:1px solid ${active ? 'var(--accent)' : 'transparent'};height:28px;padding:0 10px;${active ? 'box-shadow:0 0 0 1px rgba(255,180,56,0.35);' : ''}"
+      style="cursor:pointer;border:1px solid ${active ? 'var(--accent)' : 'transparent'};height:28px;padding:0 10px;text-decoration:none;${active ? 'box-shadow:0 0 0 1px rgba(56,189,248,0.38);' : ''}"
     >
       <span>${escapeHtml(label)}</span>
       <span class="tabular" style="font-weight:700;">${count}</span>

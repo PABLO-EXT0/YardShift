@@ -229,9 +229,10 @@ pub fn spawn_arrival_watcher(app_handle: tauri::AppHandle) {
                 continue;
             }
 
+            let today_naive = chrono::NaiveDate::parse_from_str(&today, "%Y-%m-%d").ok();
             let lead = settings.ntfy_lead_minutes as i32;
             for (idx, row) in rows.iter().enumerate() {
-                if !row.is_active() || row.name.trim().is_empty() {
+                if !should_alert_row(row, today_naive) {
                     continue;
                 }
                 let Some((h, m)) = parse_requested_time_hm(&row.time) else {
@@ -276,6 +277,20 @@ pub fn spawn_arrival_watcher(app_handle: tauri::AppHandle) {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn should_alert_row(row: &AssignmentRow, today_naive: Option<chrono::NaiveDate>) -> bool {
+    if !row.is_active() || row.name.trim().is_empty() || row.alert_muted {
+        return false;
+    }
+    if today_naive
+        .and_then(|d| yardshift_core::carryover_date_label(&row.route, d))
+        .is_some()
+    {
+        return false;
+    }
+    true
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn mark_past(
     rows: &[AssignmentRow],
     settings: &yardshift_core::DispatchSettings,
@@ -283,8 +298,18 @@ fn mark_past(
     today: &str,
     sent: &mut std::collections::HashSet<(String, usize, String, String)>,
 ) {
+    let today_naive = chrono::NaiveDate::parse_from_str(today, "%Y-%m-%d").ok();
     let lead = settings.ntfy_lead_minutes as i32;
     for (idx, row) in rows.iter().enumerate() {
+        if row.alert_muted {
+            continue;
+        }
+        if today_naive
+            .and_then(|d| yardshift_core::carryover_date_label(&row.route, d))
+            .is_some()
+        {
+            continue;
+        }
         if let Some((h, m)) = parse_requested_time_hm(&row.time) {
             let target = ((h * 60 + m) as i32 - lead).max(0);
             if target < now_min - 1 {
@@ -419,5 +444,25 @@ mod tests {
         // Local mode returns empty abbreviation
         let (_, _, abbr) = resolve_schedule_clock(winter_utc, "local");
         assert_eq!(abbr, "");
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn skips_muted_rows_in_arrival_watcher() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 30);
+        let active = AssignmentRow {
+            name: "Alex Morgan".into(),
+            truck: "770001".into(),
+            time: "16:15".into(),
+            route: "Route A1".into(),
+            ..Default::default()
+        };
+        assert!(should_alert_row(&active, today));
+
+        let muted = AssignmentRow {
+            alert_muted: true,
+            ..active
+        };
+        assert!(!should_alert_row(&muted, today));
     }
 }

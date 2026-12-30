@@ -1,10 +1,14 @@
-// YardShift entry point — mounts Overpass shell, navigation, shortcuts, and views.
+// YardShift entry point — mounts Aurora Spotlight Deck shell, navigation, shortcuts, and views.
 
 import './styles/app.css';
 import { isTauriRuntime } from './api';
 import { openCopyFallbackModal, openQrSyncModal, openRowComposerModal } from './components/modals';
 import { icon } from './icons';
 import { FxOverlay } from './motion/fx';
+import {
+  initAuroraSpotlight,
+  setAuroraSpotlightReducedMotion,
+} from './motion/spotlight';
 import {
   addDaysIso,
   changeDate,
@@ -52,10 +56,13 @@ const bottomNavEl = document.getElementById('bottom-nav') as HTMLElement;
 const toastStackEl = document.getElementById('toast-stack') as HTMLElement;
 
 syncReducedMotionClass();
+setAuroraSpotlightReducedMotion(state.reduceMotion);
+initAuroraSpotlight();
 
 const fx = new FxOverlay(undefined, { reducedMotion: state.reduceMotion });
 setMotionPrefListener((reduced) => {
   fx.setReducedMotion(reduced);
+  setAuroraSpotlightReducedMotion(reduced);
   syncBoardReducedMotion(reduced);
 });
 
@@ -68,14 +75,67 @@ function scrollToTop(): void {
 }
 
 let lastTopbarKey = '';
+let clockIntervalId: number | null = null;
+
+function formatCockpitClock(tz = 'America/Chicago'): string {
+  const now = new Date();
+  let hubLabel = 'CST';
+  let hubTime = '';
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz || 'America/Chicago',
+      timeZoneName: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(now);
+    const hh = parts.find((p) => p.type === 'hour')?.value ?? '00';
+    const mm = parts.find((p) => p.type === 'minute')?.value ?? '00';
+    const tzName = parts.find((p) => p.type === 'timeZoneName')?.value;
+    hubTime = `${hh === '24' ? '00' : hh}:${mm}`;
+    if (tzName) hubLabel = tzName;
+  } catch {
+    hubLabel = 'UTC';
+    hubTime = `${String(now.getUTCHours()).padStart(2, '0')}:${String(now.getUTCMinutes()).padStart(2, '0')}`;
+  }
+  const localRaw = new Intl.DateTimeFormat('en-US', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(now);
+  const localTime = localRaw.replace(/^24:/, '00:');
+  return `${hubLabel} ${hubTime} -> Local ${localTime}`;
+}
+
+function updateTopbarClock(): void {
+  const clockTextEl = document.getElementById('topbar-clock-text');
+  if (!clockTextEl) return;
+  const tz = state.snapshot?.data.settings.ntfy_timezone || 'America/Chicago';
+  const next = formatCockpitClock(tz);
+  if (clockTextEl.textContent !== next) {
+    clockTextEl.textContent = next;
+  }
+}
+
+function ensureTopbarClockTicker(): void {
+  if (clockIntervalId !== null) return;
+  clockIntervalId = window.setInterval(() => {
+    updateTopbarClock();
+  }, 30_000);
+}
 
 function renderTopbar(): void {
-  const key = `${state.view}|${state.date}|${state.savedLabel}|${state.appVersion}|${isTauriRuntime()}`;
-  if (key === lastTopbarKey) return;
+  const tz = state.snapshot?.data.settings.ntfy_timezone || 'America/Chicago';
+  const key = `${state.view}|${state.date}|${state.savedLabel}|${state.appVersion}|${isTauriRuntime()}|${tz}`;
+  if (key === lastTopbarKey) {
+    updateTopbarClock();
+    return;
+  }
   lastTopbarKey = key;
   const today = todayIso();
   const tomorrow = addDaysIso(today, 1);
   const inTauri = isTauriRuntime();
+  const clockLabel = formatCockpitClock(tz);
 
   const navItems: Array<{ id: ViewId; label: string; ic: 'board' | 'truck' | 'rules' | 'sync' }> = [
     { id: 'board', label: 'Assignments', ic: 'board' },
@@ -85,32 +145,37 @@ function renderTopbar(): void {
   ];
 
   topbarEl.innerHTML = `
-    <div style="display:flex;align-items:center;gap:20px;min-width:0;">
+    <div class="topbar-left">
       <div class="brand">
-        <span class="brand-mark">${icon('logo', 20)}</span>
-        <span>YardShift</span>
+        <span class="brand-mark brand-mark--aurora" aria-hidden="true">${icon('logo', 18)}</span>
+        <span class="brand-wordmark">YardShift</span>
       </div>
 
-      <nav class="nav-tabs" aria-label="Main views">
-        ${navItems
-          .map(
-            (n) => `
-          <button
-            type="button"
-            class="nav-tab${state.view === n.id ? ' is-active' : ''}"
-            data-nav-view="${n.id}"
-            aria-current="${state.view === n.id ? 'page' : 'false'}"
-          >
-            ${icon(n.ic, 15)}
-            <span>${n.label}</span>
-          </button>`
-          )
-          .join('')}
-      </nav>
+      <span class="topbar-clock ys-hide-mobile" id="topbar-clock" title="Hub time synced with local clock (${escapeHtml(tz)})">
+        <span class="topbar-clock-dot" aria-hidden="true"></span>
+        <span id="topbar-clock-text" class="tabular mono">${escapeHtml(clockLabel)}</span>
+      </span>
     </div>
 
+    <nav class="nav-tabs au-spot" aria-label="Main views">
+      ${navItems
+        .map(
+          (n) => `
+        <button
+          type="button"
+          class="nav-tab${state.view === n.id ? ' is-active' : ''}"
+          data-nav-view="${n.id}"
+          aria-current="${state.view === n.id ? 'page' : 'false'}"
+        >
+          ${icon(n.ic, 15)}
+          <span>${n.label}</span>
+        </button>`
+        )
+        .join('')}
+    </nav>
+
     <div class="topbar-actions">
-      <div style="display:flex;align-items:center;gap:4px;" class="ys-hide-mobile">
+      <div class="date-stepper ys-hide-mobile" role="group" aria-label="Date navigation">
         <button type="button" class="btn btn-ghost btn-icon btn-sm" id="tb-prev-day" aria-label="Previous day">${icon('chevronLeft', 14)}</button>
         <button type="button" class="btn btn-sm${state.date === today ? ' btn-primary' : ' btn-ghost'}" id="tb-today">Today</button>
         <button type="button" class="btn btn-sm${state.date === tomorrow ? ' btn-primary' : ' btn-ghost'}" id="tb-tomorrow">Tomorrow</button>
@@ -126,14 +191,62 @@ function renderTopbar(): void {
         <span>${escapeHtml(inTauri ? state.savedLabel : 'Preview')}</span>
       </span>
 
-      <span class="badge badge-neutral mono ys-hide-mobile" style="font-size:11px;">v${escapeHtml(state.appVersion)}</span>
+      <span class="badge badge-neutral mono ys-hide-mobile topbar-version">v${escapeHtml(state.appVersion)}</span>
     </div>
     <style>
-      @media (max-width: 860px) {
+      .topbar-left {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        flex-shrink: 0;
+      }
+      .brand-mark--aurora {
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        background: linear-gradient(135deg, #10b981 0%, #38bdf8 100%);
+        color: #041016;
+        box-shadow:
+          0 0 0 1px rgba(125, 211, 252, 0.35),
+          0 6px 18px -6px rgba(16, 185, 129, 0.55);
+        filter: none;
+        flex-shrink: 0;
+      }
+      .brand-wordmark {
+        text-decoration: none;
+        letter-spacing: -0.02em;
+      }
+      .topbar-clock-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 999px;
+        background: linear-gradient(135deg, #34d399, #38bdf8);
+        box-shadow: 0 0 8px rgba(52, 211, 153, 0.65);
+        flex-shrink: 0;
+      }
+      .date-stepper {
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        padding: 2px;
+        border-radius: 999px;
+        background: rgba(10, 16, 25, 0.62);
+        border: 1px solid rgba(148, 163, 184, 0.14);
+      }
+      .topbar-version {
+        font-size: 11px;
+        text-decoration: none;
+      }
+      @media (max-width: 980px) {
         .ys-hide-mobile { display: none !important; }
       }
     </style>
   `;
+
+  ensureTopbarClockTicker();
 
   topbarEl.querySelectorAll('[data-nav-view]').forEach((btn) => {
     btn.addEventListener('click', () => {

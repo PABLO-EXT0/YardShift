@@ -2,11 +2,13 @@ use chrono::NaiveDate;
 use std::collections::BTreeMap;
 use tempfile::tempdir;
 use yardshift_core::{
-    format_copy_trucks, format_spare_list, free_spares, import_legacy_v05_json, list_backups,
-    load_fleet_data, parse_issue_report, parse_issue_report_with_options, parse_sheet,
-    plan_assignments, restore_backup, save_with_backup, spare_choices, trim_days, validate_issues,
-    write_atomic, AssignmentRow, DaySchedule, DispatchSettings, DriverRule, FleetData,
-    IssueSeverity, PasteMode, Truck, TruckStatus, MAX_BACKUPS, SCHEMA_VERSION,
+    carryover_date_label, format_copy_trucks, format_spare_list, free_spares,
+    import_legacy_v05_json, list_backups, load_fleet_data, parse_issue_report,
+    parse_issue_report_detailed, parse_issue_report_with_options, parse_sheet, plan_assignments,
+    plan_assignments_with_context, restore_backup, save_with_backup, spare_choices, trim_days,
+    validate_issues, validate_issues_for_date, write_atomic, AssignmentRow, DaySchedule,
+    DispatchSettings, DriverRule, FleetData, IssueSeverity, PasteMode, Truck, TruckStatus,
+    MAX_BACKUPS, SCHEMA_VERSION,
 };
 
 fn make_truck(id: &str, make: &str, is_sleeper: bool) -> Truck {
@@ -538,4 +540,378 @@ fn issue_report_with_options_reports_and_keeps_blocked_trucks() {
     assert!(changes
         .iter()
         .any(|c| c.contains("TRK-202") && c.contains("Kept")));
+}
+
+#[test]
+fn carryover_date_label_detects_recent_dates_and_year_wrap() {
+    let dec30 = NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+    assert_eq!(
+        carryover_date_label("Solo 2 12/29", dec30).as_deref(),
+        Some("12/29")
+    );
+    assert_eq!(carryover_date_label("Solo 2 12/30", dec30), None);
+    assert_eq!(carryover_date_label("Local", dec30), None);
+    assert_eq!(
+        carryover_date_label("Long-haul 12/23", dec30).as_deref(),
+        Some("12/23")
+    );
+    assert_eq!(carryover_date_label("Long-haul 12/22", dec30), None);
+
+    let jan1 = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+    assert_eq!(
+        carryover_date_label("Solo 2 12/31", jan1).as_deref(),
+        Some("12/31")
+    );
+    assert_eq!(carryover_date_label("Solo 2 1/1", jan1), None);
+}
+
+#[test]
+fn plan_assignments_with_context_preserves_carryover_and_uses_multiday_continuity() {
+    let settings = DispatchSettings {
+        sleeper_reserve_count: 0,
+        ..Default::default()
+    };
+    let board_date = NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+
+    let mut fleet = BTreeMap::new();
+    for id in ["TRK-101", "TRK-102", "TRK-103", "SLP-301", "SLP-302"] {
+        let is_sleeper = id.starts_with("SLP-");
+        fleet.insert(id.to_string(), make_truck(id, "MakeA", is_sleeper));
+    }
+
+    let day_minus_1 = vec![AssignmentRow::new(
+        "Driver Alpha",
+        "TRK-102",
+        "05:00",
+        "Local",
+        &settings,
+    )];
+    let day_minus_2 = vec![AssignmentRow::new(
+        "Driver Beta",
+        "TRK-103",
+        "05:30",
+        "Local",
+        &settings,
+    )];
+    let day_minus_3 = vec![AssignmentRow::new(
+        "Driver Gamma",
+        "TRK-101",
+        "06:00",
+        "Local",
+        &settings,
+    )];
+    let recent: [&[AssignmentRow]; 3] = [&day_minus_1, &day_minus_2, &day_minus_3];
+
+    let rows = vec![
+        AssignmentRow::new(
+            "Driver Carry",
+            "SLP-301",
+            "04:00",
+            "Solo 2 12/29",
+            &settings,
+        ),
+        AssignmentRow::new("Driver Alpha", "", "05:00", "Local", &settings),
+        AssignmentRow::new("Driver Beta", "", "05:30", "Local", &settings),
+        AssignmentRow::new("Driver Gamma", "", "06:00", "Local", &settings),
+        AssignmentRow::new("Driver Solo", "", "07:00", "Solo 2 12/30", &settings),
+    ];
+
+    let planned =
+        plan_assignments_with_context(&rows, &fleet, &recent, &settings, false, Some(board_date));
+
+    // Carry-over row is untouched even with fill_gaps=false.
+    assert_eq!(planned[0].truck, "SLP-301");
+    // Drivers stay in their trucks from 1, 2, and 3 days ago.
+    assert_eq!(planned[1].truck, "TRK-102");
+    assert_eq!(planned[2].truck, "TRK-103");
+    assert_eq!(planned[3].truck, "TRK-101");
+    // Carry-over sleeper SLP-301 is excluded from today's Solo 2 row.
+    assert_eq!(planned[4].truck, "SLP-302");
+    assert!(!free_spares(&planned, &fleet).contains(&"SLP-301".to_string()));
+}
+
+#[test]
+fn validate_issues_for_date_flags_duplicate_carryover() {
+    let settings = DispatchSettings::default();
+    let board_date = NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+    let mut fleet = BTreeMap::new();
+    fleet.insert("SLP-301".into(), make_truck("SLP-301", "MakeA", true));
+
+    let rows = vec![
+        AssignmentRow::new(
+            "Driver Alpha",
+            "SLP-301",
+            "04:00",
+            "Solo 2 12/29",
+            &settings,
+        ),
+        AssignmentRow::new("Driver Beta", "SLP-301", "19:00", "Standard", &settings),
+    ];
+
+    let issues = validate_issues_for_date(&rows, &fleet, &settings, Some(board_date));
+    assert!(issues[0]
+        .iter()
+        .any(|i| i.severity == IssueSeverity::Error && i.code == "duplicate_carryover"));
+    assert!(issues[1]
+        .iter()
+        .any(|i| i.severity == IssueSeverity::Error && i.code == "duplicate_carryover"));
+}
+
+#[test]
+fn pinned_status_trucks_stay_blocked_without_reactivation_prompt() {
+    let settings = DispatchSettings::default();
+    let mut fleet = BTreeMap::new();
+    for id in ["TRK-101", "TRK-102", "TRK-103"] {
+        fleet.insert(id.to_string(), make_truck(id, "MakeA", false));
+    }
+
+    let t1 = fleet.get_mut("TRK-101").unwrap();
+    t1.status = TruckStatus::Down;
+    t1.note = "Engine wait".into();
+    t1.pinned_status = true;
+
+    let t2 = fleet.get_mut("TRK-102").unwrap();
+    t2.status = TruckStatus::OnHold;
+    t2.note = "Permit hold".into();
+    t2.pinned_status = false;
+
+    let report = "Out of assignment\t\t\n1\tTRK-103\tSafety check\nGeotab issues\t\t\n1\tTRK-103\t\n1\tTRK-999\t\nDown Trucks\t\t\n";
+    let (updated, changes, pending, counts) =
+        parse_issue_report_detailed(report, &fleet, &settings, &std::collections::HashSet::new())
+            .unwrap();
+
+    // Pinned TRK-101 stays Down with note untouched and is NOT in pending reactivations.
+    assert_eq!(updated["TRK-101"].status, TruckStatus::Down);
+    assert_eq!(updated["TRK-101"].note, "Engine wait");
+    assert!(pending.iter().all(|p| p.id != "TRK-101"));
+    assert!(changes
+        .iter()
+        .any(|c| c.contains("TRK-101") && c.contains("Pinned Down (kept automatically)")));
+
+    // Unpinned TRK-102 still prompts for reactivation.
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].id, "TRK-102");
+    assert_eq!(updated["TRK-102"].status, TruckStatus::Active);
+
+    // Counts reflect unique listed trucks, unknowns, and pinned kept.
+    assert_eq!(counts.on_hold_count, 1);
+    assert_eq!(counts.down_count, 0);
+    assert_eq!(counts.flagged_count, 1);
+    assert_eq!(counts.unknown_count, 1);
+    assert_eq!(counts.pinned_kept_count, 1);
+}
+
+#[test]
+fn hidden_issue_codes_suppress_warnings_but_keep_hard_errors() {
+    let settings = DispatchSettings {
+        sleeper_reserve_count: 2,
+        hidden_issue_codes: vec!["sleeper_reserve_low".into(), "flagged_unit".into()],
+        ..Default::default()
+    };
+
+    let mut fleet = BTreeMap::new();
+    let mut slp = make_truck("SLP-201", "MakeA", true);
+    slp.flagged = true;
+    fleet.insert(slp.id.clone(), slp);
+
+    let mut down_truck = make_truck("TRK-301", "MakeB", false);
+    down_truck.status = TruckStatus::Down;
+    fleet.insert(down_truck.id.clone(), down_truck);
+
+    let rows = vec![
+        AssignmentRow::new("Driver Alpha", "SLP-201", "06:00", "Standard", &settings),
+        AssignmentRow::new("Driver Beta", "TRK-301", "06:30", "Standard", &settings),
+    ];
+
+    let issues = validate_issues_for_date(&rows, &fleet, &settings, None);
+    assert!(
+        issues[0].is_empty(),
+        "expected sleeper_reserve_low and flagged_unit to be suppressed, got {:?}",
+        issues[0]
+    );
+    assert!(issues[1]
+        .iter()
+        .any(|i| i.severity == IssueSeverity::Error && i.code == "truck_unavailable"));
+}
+
+#[test]
+fn assignment_row_alert_muted_defaults_false_and_roundtrips() {
+    let legacy_json =
+        r#"{"name":"Alex Morgan","truck":"770001","time":"08:00","route":"Route A1"}"#;
+    let parsed: AssignmentRow = serde_json::from_str(legacy_json).expect("deserialize legacy row");
+    assert!(!parsed.alert_muted);
+
+    let mut muted = parsed.clone();
+    muted.alert_muted = true;
+    let serialized = serde_json::to_string(&muted).expect("serialize muted row");
+    let roundtrip: AssignmentRow = serde_json::from_str(&serialized).expect("roundtrip muted row");
+    assert!(roundtrip.alert_muted);
+}
+
+#[test]
+fn hidden_issue_codes_can_hide_error_codes_and_aliases() {
+    let settings = DispatchSettings {
+        priority_requires_sleeper: true,
+        hidden_issue_codes: vec![
+            "truck_unavailable".into(),
+            "sleeper_required".into(),
+            "duplicate_truck".into(),
+        ],
+        ..Default::default()
+    };
+
+    let mut fleet = BTreeMap::new();
+    let mut down_truck = make_truck("TRK-301", "MakeA", false);
+    down_truck.status = TruckStatus::Down;
+    fleet.insert(down_truck.id.clone(), down_truck);
+
+    let rows = vec![
+        AssignmentRow::new("Driver Alpha", "TRK-301", "06:00", "Solo 2", &settings),
+        AssignmentRow::new("Driver Beta", "TRK-301", "09:00", "Standard", &settings),
+    ];
+
+    let issues = validate_issues_for_date(&rows, &fleet, &settings, None);
+    assert!(
+        issues[0].is_empty(),
+        "expected error codes and duplicate alias to be removed, got {:?}",
+        issues[0]
+    );
+    assert!(
+        issues[1].is_empty(),
+        "expected error codes and duplicate alias to be removed, got {:?}",
+        issues[1]
+    );
+}
+
+#[test]
+fn custom_alert_severity_order_sorts_row_issues() {
+    let settings = DispatchSettings {
+        priority_requires_sleeper: true,
+        alert_severity_order: vec![
+            "flagged_unit".into(),
+            "sleeper_required".into(),
+            "duplicate_truck".into(),
+        ],
+        ..Default::default()
+    };
+
+    let mut fleet = BTreeMap::new();
+    let mut day_cab = make_truck("TRK-101", "MakeA", false);
+    day_cab.flagged = true;
+    fleet.insert(day_cab.id.clone(), day_cab);
+
+    let rows = vec![
+        AssignmentRow::new("Driver Alpha", "TRK-101", "06:00", "Solo 2", &settings),
+        AssignmentRow::new("Driver Beta", "TRK-101", "10:00", "Standard", &settings),
+    ];
+
+    let issues = validate_issues_for_date(&rows, &fleet, &settings, None);
+    let codes: Vec<&str> = issues[0].iter().map(|i| i.code.as_str()).collect();
+    assert_eq!(
+        codes,
+        vec![
+            "flagged_unit",
+            "sleeper_required",
+            "duplicate_outside_window"
+        ]
+    );
+}
+
+#[test]
+fn dispatch_settings_alert_fields_default_and_roundtrip() {
+    let legacy_json = r#"{"primary_tour_label":"Day"}"#;
+    let parsed: DispatchSettings =
+        serde_json::from_str(legacy_json).expect("deserialize legacy settings");
+    assert!(parsed.alert_severity_order.is_empty());
+    assert!(parsed.alert_colors.is_empty());
+
+    let mut custom = parsed.clone();
+    custom.alert_severity_order = vec!["flagged_unit".into(), "unassigned".into()];
+    custom
+        .alert_colors
+        .insert("flagged_unit".into(), "purple".into());
+    let json = serde_json::to_string(&custom).expect("serialize settings");
+    let roundtrip: DispatchSettings = serde_json::from_str(&json).expect("roundtrip settings");
+    assert_eq!(roundtrip.alert_severity_order, custom.alert_severity_order);
+    assert_eq!(roundtrip.alert_colors, custom.alert_colors);
+}
+
+#[test]
+fn evening_trucks_skip_next_morning_and_prefer_afternoon_when_spares_exist() {
+    let settings = DispatchSettings {
+        sleeper_reserve_count: 0,
+        ..Default::default()
+    };
+    let board_date = NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+
+    let mut fleet = BTreeMap::new();
+    for id in ["770101", "770102", "770103"] {
+        fleet.insert(id.to_string(), make_truck(id, "MakeA", false));
+    }
+
+    // Yesterday: Maya Brooks ran 770101 in the evening (5:30 PM -> >= 17:00).
+    // 770102 ran morning; 770103 sat idle as a rested spare.
+    let yesterday = vec![
+        AssignmentRow::new("Maya Brooks", "770101", "5:30 PM", "Standard", &settings),
+        AssignmentRow::new("Elliot Hayes", "770102", "06:00", "Standard", &settings),
+    ];
+    let recent: [&[AssignmentRow]; 1] = [&yesterday];
+
+    // Today: Maya Brooks is scheduled in the morning (06:30), Nora Bennett in the afternoon (13:00).
+    // Even though Maya drove 770101 yesterday, evening turnaround penalty (+350_000) beats
+    // continuity (-180_000), so Maya gets a rested truck and 770101 prefers the afternoon slot.
+    let today = vec![
+        AssignmentRow::new("Maya Brooks", "", "06:30", "Standard", &settings),
+        AssignmentRow::new("Nora Bennett", "", "13:00", "Standard", &settings),
+    ];
+
+    let planned =
+        plan_assignments_with_context(&today, &fleet, &recent, &settings, false, Some(board_date));
+
+    assert_ne!(
+        planned[0].truck, "770101",
+        "evening truck 770101 should skip next-morning departure when rested spares exist"
+    );
+    assert_eq!(
+        planned[1].truck, "770101",
+        "evening truck 770101 should be preferred for the afternoon departure"
+    );
+    assert!(!planned[0].truck.is_empty());
+}
+
+#[test]
+fn evening_trucks_still_cover_morning_when_yard_has_no_rested_spares() {
+    let settings = DispatchSettings {
+        sleeper_reserve_count: 0,
+        ..Default::default()
+    };
+    let board_date = NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+
+    let mut fleet = BTreeMap::new();
+    fleet.insert("770101".into(), make_truck("770101", "MakeA", false));
+
+    let yesterday = vec![AssignmentRow::new(
+        "Caleb Foster",
+        "770101",
+        "18:15",
+        "Standard",
+        &settings,
+    )];
+    let recent: [&[AssignmentRow]; 1] = [&yesterday];
+
+    let today = vec![AssignmentRow::new(
+        "Caleb Foster",
+        "",
+        "06:00",
+        "Standard",
+        &settings,
+    )];
+
+    let planned =
+        plan_assignments_with_context(&today, &fleet, &recent, &settings, false, Some(board_date));
+
+    assert_eq!(
+        planned[0].truck, "770101",
+        "morning driver must still be assigned the evening truck when no rested spare exists"
+    );
 }
