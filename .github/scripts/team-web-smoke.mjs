@@ -263,6 +263,17 @@ try {
   assert.ok(shared.body.rows.some(row => row.name === 'Fictional CI Driver'), 'A second device must fetch the saved mutation.');
   assert.equal(shared.body.data.updated_by, dispatch.session.member.id, 'Saved attribution must come from the authenticated account, not a client-supplied username.');
 
+  await secondDevice.page.locator('[data-nav-view="board"]').click();
+  await secondDevice.page.locator('#btn-add-row').click();
+  const driverInput = secondDevice.page.locator('#row-composer-form input[name="name"]');
+  await driverInput.fill('fictional ci');
+  const driverSuggestion = secondDevice.page.getByRole('option', { name: 'Fictional CI Driver' });
+  await driverSuggestion.waitFor({ state: 'visible' });
+  await driverInput.press('ArrowDown');
+  await driverInput.press('Enter');
+  assert.equal(await driverInput.inputValue(), 'Fictional CI Driver', 'A different device must suggest and keyboard-select a driver saved to the shared board.');
+  await secondDevice.page.locator('#row-composer-form [data-close-modal]').click();
+
   const dispatcherUndoState = await sameOriginJson(dispatch.page, `/web/board/${date}`);
   const ownerUndoState = await sameOriginJson(owner, `/web/board/${date}`);
   assert.equal(dispatcherUndoState.body.can_undo, true, 'The member who made the latest edit must be able to undo it.');
