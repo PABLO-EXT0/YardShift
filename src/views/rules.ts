@@ -398,6 +398,7 @@ function setAutosavePill(shell: HTMLElement, text: string, tone: 'saved' | 'savi
 function mountRulesShell(container: HTMLElement): HTMLElement {
   const snap = state.snapshot!;
   const s = snap.data.settings;
+  let lastSavedRetentionDays = s.retention_days;
   const ntfyPriority = [3, 4, 5].includes(Number(s.ntfy_priority)) ? Number(s.ntfy_priority) : 5;
   const ntfyTimezone = (s.ntfy_timezone ?? '').trim() || 'America/Chicago';
   const hiddenSet = new Set((s.hidden_issue_codes ?? []).map((c) => c.trim().toLowerCase()));
@@ -631,6 +632,7 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
                 <span class="field-label">Keep assignment history (days)</span>
                 <input class="input tabular" id="history-retention-days" type="number" min="1" max="3650" step="1" value="${s.retention_days}" />
                 <span class="field-hint">Choose 365 for about a year. Existing personal settings are preserved until you change this.</span>
+                <span class="field-hint" id="history-retention-error" role="status" style="color:var(--amber-warn);"></span>
               </label>
             </section>
 
@@ -996,7 +998,7 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
     };
   };
 
-  const saveNow = async (override?: Partial<DispatchSettings>): Promise<void> => {
+  const saveNow = async (override?: Partial<DispatchSettings>): Promise<boolean> => {
     setAutosavePill(shell, 'Saving...', 'saving');
     const next = buildNextSettings(override);
     const ok = await doUpdateSettings(next, { silent: true });
@@ -1006,6 +1008,7 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
     } else {
       setAutosavePill(shell, 'Save failed', 'error');
     }
+    return ok;
   };
 
   const scheduleAutoSave = (delayMs = 250): void => {
@@ -1193,13 +1196,39 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
     void doTestNtfy(n.ntfy_server_url, n.ntfy_topic, n.ntfy_priority);
   });
 
-  // Assignment history retention (1 to 3650 days; no recovery of already-pruned days).
-  shell.querySelector<HTMLInputElement>('#history-retention-days')?.addEventListener('change', (e) => {
+  // Assignment history retention (1 to 3650 days; reducing it prunes data on save).
+  shell.querySelector<HTMLInputElement>('#history-retention-days')?.addEventListener('change', async (e) => {
     const input = e.target as HTMLInputElement;
-    const parsed = Number(input.value);
-    const days = Number.isFinite(parsed) ? Math.min(3650, Math.max(1, Math.trunc(parsed))) : currentSettings().retention_days;
-    input.value = String(days);
-    void saveNow({ retention_days: days });
+    const error = shell.querySelector<HTMLElement>('#history-retention-error');
+    const raw = input.value.trim();
+    const parsed = Number(raw);
+    if (!raw || !Number.isInteger(parsed) || parsed < 1 || parsed > 3650) {
+      input.value = String(lastSavedRetentionDays);
+      if (error) error.textContent = 'Enter a whole number from 1 to 3650; the previous value was kept.';
+      return;
+    }
+    const days = parsed;
+    if (days === lastSavedRetentionDays) {
+      if (error) error.textContent = '';
+      return;
+    }
+    if (days < lastSavedRetentionDays && !window.confirm(
+      `Lowering retention from ${lastSavedRetentionDays} to ${days} days will permanently prune older schedule history when saved. Continue?`
+    )) {
+      input.value = String(lastSavedRetentionDays);
+      if (error) error.textContent = 'No change made.';
+      return;
+    }
+    if (error) error.textContent = '';
+    const ok = await saveNow({ retention_days: days });
+    if (ok) {
+      lastSavedRetentionDays = days;
+    } else {
+      const current = state.snapshot?.data.settings.retention_days ?? lastSavedRetentionDays;
+      lastSavedRetentionDays = current;
+      input.value = String(current);
+      if (error) error.textContent = 'Save failed. The saved value was restored.';
+    }
   });
 
   // Reduce motion toggle
@@ -1314,6 +1343,11 @@ function updateRulesView(shell: HTMLElement): void {
     if (ntfyPrio) ntfyPrio.value = String([3, 4, 5].includes(Number(s.ntfy_priority)) ? Number(s.ntfy_priority) : 5);
     const ntfyServer = shell.querySelector<HTMLInputElement>('#ntfy-server');
     if (ntfyServer) ntfyServer.value = s.ntfy_server_url || 'https://ntfy.sh';
+    const retentionInput = shell.querySelector<HTMLInputElement>('#history-retention-days');
+    if (retentionInput) {
+      retentionInput.value = String(s.retention_days);
+      lastSavedRetentionDays = s.retention_days;
+    }
   }
 
   // Update subtitle text in Live Board Reaction if row count changed
