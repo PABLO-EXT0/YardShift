@@ -6,6 +6,9 @@ import {
   openTruckModal,
 } from '../components/modals';
 import { icon } from '../icons';
+import { renderTruckHistoryView } from './truck-history';
+
+let showingTruckHistory = false;
 import {
   doBulkStatus,
   doDeleteTruck,
@@ -108,6 +111,10 @@ function mountFleetShell(container: HTMLElement): HTMLElement {
           <p id="fleet-subtitle" style="margin:4px 0 0;font-size:13px;color:var(--text-muted);" class="tabular"></p>
         </div>
         <div class="toolbar">
+          <button type="button" class="btn" id="fleet-history">
+            ${icon('search', 15)}
+            <span>Truck history</span>
+          </button>
           <button type="button" class="btn" id="fleet-import-issues">
             ${icon('upload', 15)}
             <span>Import issues</span>
@@ -211,6 +218,13 @@ function mountFleetShell(container: HTMLElement): HTMLElement {
   const shell = container.querySelector('[data-fleet-shell="1"]') as HTMLElement;
 
   // Bind all handlers ONCE via delegation
+  shell.querySelector('#fleet-history')?.addEventListener('click', () => {
+    showingTruckHistory = true;
+    renderTruckHistoryView(container, () => {
+      showingTruckHistory = false;
+      renderFleetView(container);
+    });
+  });
   shell.querySelector('#fleet-add-truck')?.addEventListener('click', () => openTruckModal());
   shell.querySelector('#fleet-empty-add')?.addEventListener('click', () => openTruckModal());
   shell.querySelector('#fleet-paste-trucks')?.addEventListener('click', () => openBulkPasteTrucksModal());
@@ -415,6 +429,13 @@ function updateFleetView(shell: HTMLElement): void {
 }
 
 export function renderFleetView(container: HTMLElement): void {
+  if (showingTruckHistory) {
+    renderTruckHistoryView(container, () => {
+      showingTruckHistory = false;
+      renderFleetView(container);
+    });
+    return;
+  }
   const snap = state.snapshot;
   if (!snap) {
     if (!container.querySelector('[data-fleet-shell="1"]')) {
