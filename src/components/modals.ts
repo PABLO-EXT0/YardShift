@@ -239,6 +239,10 @@ export function openRowComposerModal(options: RowComposerOptions): void {
     if (!knownDrivers.has(key)) knownDrivers.set(key, trimmed);
   };
   for (const rule of snap.data.settings.driver_rules) rememberDriver(rule.driver_name);
+  for (const name of snap.data.driver_names ?? []) rememberDriver(name);
+  for (const day of Object.values(snap.data.days)) {
+    for (const row of day.rows) rememberDriver(row.name);
+  }
   for (const row of snap.rows) rememberDriver(row.name);
   for (const carryover of snap.carryover_rows) rememberDriver(carryover.row.name);
   const driverNames = [...knownDrivers.values()].sort((a, b) => a.localeCompare(b));
@@ -359,7 +363,7 @@ export function openRowComposerModal(options: RowComposerOptions): void {
       refreshTruckChoices();
     };
     const renderDriverOptions = (): void => {
-      const query = nameInput.value.trim().normalize('NFKC').toLocaleLowerCase();
+      const query = nameInput.value.trim().replace(/\s+/g, ' ').normalize('NFKC').toLocaleLowerCase();
       activeDriverOption = -1;
       if (!query) {
         closeDriverOptions();
@@ -423,11 +427,13 @@ export function openRowComposerModal(options: RowComposerOptions): void {
       } else if (event.key === 'ArrowUp') {
         event.preventDefault();
         setActiveDriverOption(activeDriverOption < 0 ? 0 : activeDriverOption - 1);
-      } else if (event.key === 'Enter' && activeDriverOption >= 0) {
+      } else if (event.key === 'Enter') {
         event.preventDefault();
-        const active = nameOptions.querySelector<HTMLElement>(`#driver-name-option-${activeDriverOption}`);
+        const active = nameOptions.querySelector<HTMLElement>(`#driver-name-option-${Math.max(activeDriverOption, 0)}`);
         if (active?.dataset.driverName) chooseDriver(active.dataset.driverName);
       } else if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
         closeDriverOptions();
       }
     });
