@@ -1,0 +1,250 @@
+import assert from 'node:assert/strict';
+import { spawn, execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { createServer as createTcpServer } from 'node:net';
+import { createServer as createTlsServer } from 'node:https';
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { chromium } from 'playwright';
+
+const binary = process.env.YARDSHIFT_WEB_TEST_BINARY;
+const dist = resolve(process.env.YARDSHIFT_WEB_TEST_DIST ?? 'dist');
+assert.ok(binary, 'YARDSHIFT_WEB_TEST_BINARY must point to the CI-built server.');
+
+async function unusedPort() {
+  const server = createTcpServer();
+  await new Promise((ok, fail) => server.once('error', fail).listen(0, '127.0.0.1', ok));
+  const { port } = server.address();
+  await new Promise((ok, fail) => server.close(error => error ? fail(error) : ok()));
+  return port;
+}
+
+function httpsGet(url) {
+  return new Promise((resolvePromise, reject) => {
+    const request = httpsRequest(url, { rejectUnauthorized: false }, response => {
+      let body = '';
+      response.setEncoding('utf8');
+      response.on('data', chunk => body += chunk);
+      response.on('end', () => resolvePromise({ status: response.statusCode, body }));
+    });
+    request.on('error', reject);
+    request.end();
+  });
+}
+const work = await mkdtemp(resolve(tmpdir(), 'yardshift-web-ci-'));
+let serverProcess;
+let proxy;
+let browser;
+let proxyPort;
+const backendPort = await unusedPort();
+try {
+  const key = resolve(work, 'key.pem');
+  const cert = resolve(work, 'cert.pem');
+  execFileSync('openssl', [
+    'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+    '-keyout', key, '-out', cert, '-subj', '/CN=127.0.0.1',
+    '-addext', 'subjectAltName=IP:127.0.0.1',
+  ], { stdio: 'ignore' });
+  const setupCode = `ci-${randomBytes(32).toString('base64url')}`;
+  const setupPath = resolve(work, 'setup');
+  await writeFile(setupPath, setupCode, { mode: 0o600 });
+  const storePath = resolve(work, 'workspace.json');
+  proxyPort = await unusedPort();
+  const origin = `https://127.0.0.1:${proxyPort}`;
+
+  serverProcess = spawn(resolve(binary), [], {
+    env: {
+      ...process.env,
+      YARDSHIFT_TEAM_BIND: `127.0.0.1:${backendPort}`,
+      YARDSHIFT_TEAM_STORE: storePath,
+      YARDSHIFT_TEAM_SETUP_FILE: setupPath,
+      YARDSHIFT_WEB_DIST: dist,
+      YARDSHIFT_WEB_ORIGIN: origin,
+    },
+    stdio: 'ignore',
+  });
+  serverProcess.once('exit', code => {
+    if (code !== null) process.exitCode = 1;
+  });
+
+  proxy = createTlsServer({ key: await readFile(key), cert: await readFile(cert) }, (incoming, outgoing) => {
+    const upstream = httpRequest({
+      hostname: '127.0.0.1', port: backendPort, path: incoming.url,
+      method: incoming.method,
+      headers: { ...incoming.headers, host: `127.0.0.1:${proxyPort}` },
+    }, response => {
+      outgoing.writeHead(response.statusCode, response.headers);
+      response.pipe(outgoing);
+    });
+    upstream.on('error', () => { outgoing.writeHead(502); outgoing.end(); });
+    incoming.pipe(upstream);
+  });
+  await new Promise((ok, fail) => proxy.once('error', fail).listen(proxyPort, '127.0.0.1', ok));
+
+  let health;
+  for (let attempt = 0; attempt < 80; attempt++) {
+    if (serverProcess.exitCode !== null) throw new Error('Temporary service exited before health check.');
+    try {
+      health = await httpsGet(`${origin}/healthz`);
+      if (health.status === 200) break;
+    } catch { /* Wait for the loopback service to bind. */ }
+    await delay(250);
+  }
+  assert.equal(health?.body, 'yardshift-team-web-v1', 'HTTPS fixture must reach the CI-built service.');
+
+  browser = await chromium.launch({ headless: true });
+  const ownerContext = await browser.newContext({ ignoreHTTPSErrors: true });
+  const owner = await ownerContext.newPage();
+  await owner.goto(`${origin}/`, { waitUntil: 'domcontentloaded' });
+  await owner.locator('#web-auth-mode').selectOption('owner');
+  await owner.locator('#web-code').fill(setupCode);
+  await owner.locator('#web-name').fill('CI Owner');
+  await owner.locator('#web-workspace').fill('ci-fixture');
+  await owner.locator('#web-device').fill('owner-browser');
+  await owner.locator('#team-web-auth button[type="submit"]').click();
+  const issuedCode = (await owner.locator('#web-issued-code').inputValue()).trim();
+  assert.ok(issuedCode.length >= 32, 'Owner setup must issue a high-entropy persistent account code.');
+  assert.notEqual(issuedCode, setupCode, 'Owner login code must differ from the server setup secret.');
+  await owner.locator('#web-auth-continue').click();
+  await owner.locator('#team-web-auth').waitFor({ state: 'detached' });
+  assert.equal(await owner.locator('#web-code').count(), 0, 'Setup code must be cleared from the auth form.');
+
+  async function sameOriginJson(page, path, method = 'GET', body) {
+    return page.evaluate(async ({ path, method, body }) => {
+      const response = await fetch(path, {
+        method,
+        headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        credentials: 'same-origin',
+      });
+      return { status: response.status, body: await response.json().catch(() => null) };
+    }, { path, method, body });
+  }
+  const ownerSession = await sameOriginJson(owner, '/web/session');
+  assert.equal(ownerSession.status, 200);
+  assert.equal(ownerSession.body.member?.role, 'owner');
+  await owner.getByRole('button', { name: 'Team admin' }).click();
+  await owner.locator('#web-add-account input[name="name"]').fill('CI Manager');
+  await owner.locator('#web-add-account select[name="role"]').selectOption('dispatcher');
+  await owner.locator('#web-add-account button[type="submit"]').click();
+  const dispatcherCode = (await owner.locator('#web-account-code #web-issued-code').inputValue()).trim();
+  const dispatcherCard = owner.locator('.ys-web-account').filter({ hasText: 'CI Manager' });
+  await dispatcherCard.locator('[data-rotate]').waitFor();
+  const dispatcherId = await dispatcherCard.locator('[data-rotate]').getAttribute('data-rotate');
+
+  await owner.locator('#web-add-account input[name="name"]').fill('CI Viewer');
+  await owner.locator('#web-add-account select[name="role"]').selectOption('viewer');
+  await owner.locator('#web-add-account button[type="submit"]').click();
+  const viewerCode = (await owner.locator('#web-account-code #web-issued-code').inputValue()).trim();
+  const viewerCard = owner.locator('.ys-web-account').filter({ hasText: 'CI Viewer' });
+  await viewerCard.locator('[data-revoke]').waitFor();
+  const viewerId = await viewerCard.locator('[data-revoke]').getAttribute('data-revoke');
+  assert.ok(dispatcherCode?.length >= 32 && viewerCode?.length >= 32, 'Issued access codes must be high entropy.');
+  assert.notEqual(dispatcherCode, viewerCode, 'Different people must receive different codes.');
+  assert.ok(dispatcherId && viewerId, 'Admin must return member IDs for revoke/rotate actions.');
+
+  async function login(context, code, device) {
+    const page = await context.newPage();
+    await page.goto(`${origin}/`, { waitUntil: 'domcontentloaded' });
+    await page.locator('#web-auth-mode').selectOption('login');
+    await page.locator('#web-code').fill(code);
+    await page.locator('#web-device').fill(device);
+    await page.locator('#team-web-auth button[type="submit"]').click();
+    await page.locator('#team-web-auth').waitFor({ state: 'detached' });
+    const session = await sameOriginJson(page, '/web/session');
+    assert.equal(session.status, 200);
+    assert.ok(session.body.member, 'Successful access-code login must set a browser session.');
+    assert.equal(await page.locator('#web-code').count(), 0, 'Login code must be cleared from the auth form.');
+    return { page, session: session.body };
+  }
+
+  const dispatchContext = await browser.newContext({ ignoreHTTPSErrors: true });
+  const dispatch = await login(dispatchContext, dispatcherCode, 'dispatcher-laptop');
+  assert.equal(dispatch.session.member.role, 'dispatcher');
+  assert.equal(dispatch.session.member.name, 'CI Manager');
+
+  const secondDeviceContext = await browser.newContext({ ignoreHTTPSErrors: true });
+  const secondDevice = await login(secondDeviceContext, dispatcherCode, 'dispatcher-phone');
+  assert.equal(secondDevice.session.member.id, dispatch.session.member.id, "Same person's code must identify the same account on a second device.");
+  assert.notEqual(secondDevice.session.member.device, dispatch.session.member.device, 'Each device session should record its own device label.');
+
+  const date = new Date().toISOString().slice(0, 10);
+  const before = await sameOriginJson(dispatch.page, `/web/board/${date}`);
+  assert.equal(before.status, 200);
+  const mutation = await sameOriginJson(dispatch.page, '/web/action', 'POST', {
+    date, revision: before.body.data.revision, kind: 'add_assignment_row',
+    row: { name: 'Fictional CI Driver', truck: '', time: '09:00', route: 'Local' },
+  });
+  assert.equal(mutation.status, 200, 'Dispatcher must be able to change the board.');
+  const shared = await sameOriginJson(secondDevice.page, `/web/board/${date}`);
+  assert.equal(shared.status, 200);
+  assert.ok(shared.body.rows.some(row => row.name === 'Fictional CI Driver'), 'A second device must fetch the saved mutation.');
+  assert.equal(shared.body.data.updated_by, dispatch.session.member.id, 'Saved attribution must come from the authenticated account, not a client-supplied username.');
+
+  const viewerContext = await browser.newContext({ ignoreHTTPSErrors: true });
+  const viewer = await login(viewerContext, viewerCode, 'viewer-tablet');
+  assert.equal(viewer.session.member.role, 'viewer');
+  const viewerBoard = await sameOriginJson(viewer.page, `/web/board/${date}`);
+  assert.equal(viewerBoard.status, 200, 'Viewer should be able to read the board.');
+  const denied = await sameOriginJson(viewer.page, '/web/action', 'POST', {
+    date, revision: viewerBoard.body.data.revision, kind: 'add_assignment_row', row: { name: 'Should Not Persist', truck: '' },
+  });
+  assert.equal(denied.status, 403, 'Viewer must not mutate the board.');
+  const noAdmin = await sameOriginJson(viewer.page, '/web/admin', 'POST', { name: 'Nope', role: 'dispatcher' });
+  assert.equal(noAdmin.status, 403, 'Viewer must not issue account codes.');
+
+  const audit = await sameOriginJson(owner, '/web/audit');
+  assert.equal(audit.status, 200);
+  const auditText = JSON.stringify(audit.body);
+  for (const secret of [setupCode, issuedCode, dispatcherCode, viewerCode]) {
+    assert.ok(!auditText.includes(secret), 'Audit output must not leak setup/access codes.');
+  }
+  for (const context of [ownerContext, dispatchContext, secondDeviceContext, viewerContext]) {
+    const state = await context.storageState();
+    const persistent = JSON.stringify(state.origins ?? []);
+    assert.ok(!persistent.includes(dispatcherCode) && !persistent.includes(viewerCode), 'Access codes must not be stored in browser local/session storage.');
+    const activePage = context.pages()[0];
+    const webStorage = await activePage.evaluate(() => JSON.stringify({ local: { ...localStorage }, session: { ...sessionStorage } }));
+    assert.ok(!webStorage.includes(dispatcherCode) && !webStorage.includes(viewerCode), 'Access codes must not remain in localStorage or sessionStorage.');
+    const sessionCookie = state.cookies.find(cookie => cookie.name === '__Host-yardshift');
+    assert.ok(sessionCookie?.httpOnly && sessionCookie?.secure && sessionCookie?.sameSite === 'Strict', 'Browser session must use Secure, HttpOnly, SameSite=Strict cookie.');
+  }
+
+  owner.once('dialog', dialog => dialog.accept());
+  await dispatcherCard.locator('[data-rotate]').click();
+  const newCode = (await owner.locator('#web-account-code #web-issued-code').inputValue()).trim();
+  assert.ok(newCode?.length >= 32 && newCode !== dispatcherCode, 'Rotation must issue a distinct high-entropy code.');
+  const staleSession = await sameOriginJson(dispatch.page, '/web/session');
+  assert.equal(staleSession.body.member, null, 'Rotating a code must invalidate existing sessions.');
+  assert.equal((await sameOriginJson(secondDevice.page, '/web/session')).body.member, null, 'Rotation must sign the same account out on every device.');
+  const oldLogin = await sameOriginJson(owner, '/web/login', 'POST', { code: dispatcherCode, device: 'old-code-check' });
+  assert.notEqual(oldLogin.status, 200, 'Rotated access code must no longer log in.');
+  const freshContext = await browser.newContext({ ignoreHTTPSErrors: true });
+  const fresh = await login(freshContext, newCode, 'dispatcher-new-device');
+  assert.equal(fresh.session.member.id, dispatcherId);
+  owner.once('dialog', dialog => dialog.accept());
+  await owner.locator(`.ys-web-account [data-revoke="${viewerId}"]`).click();
+  assert.equal((await sameOriginJson(viewer.page, '/web/session')).body.member, null, 'Revocation must invalidate the viewer on every device.');
+  const revokedLogin = await sameOriginJson(owner, '/web/login', 'POST', { code: viewerCode, device: 'revoked-code-check' });
+  assert.notEqual(revokedLogin.status, 200, 'Revoked code must no longer log in.');
+
+  await fresh.page.getByRole('button', { name: 'Team' }).click();
+  await fresh.page.locator('#web-logout').click();
+  await fresh.page.locator('#team-web-auth').waitFor({ state: 'visible' });
+  const afterLogout = await sameOriginJson(fresh.page, '/web/session');
+  assert.equal(afterLogout.body.member, null, 'Logout must remove the browser session.');
+  console.log('Browser smoke passed: owner setup, shared dispatcher sessions, board write/read, viewer denial, audit secrecy, code rotation/revocation, and logout.');
+} finally {
+  await browser?.close().catch(() => {});
+  if (proxy?.listening) await new Promise(resolvePromise => proxy.close(resolvePromise));
+  if (serverProcess && serverProcess.exitCode === null) {
+    serverProcess.kill('SIGTERM');
+    await Promise.race([new Promise(resolvePromise => serverProcess.once('exit', resolvePromise)), delay(3000)]);
+    if (serverProcess.exitCode === null) serverProcess.kill('SIGKILL');
+  }
+  await rm(work, { recursive: true, force: true });
+}

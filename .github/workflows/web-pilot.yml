@@ -1,0 +1,75 @@
+name: YardShift browser pilot
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: ["codex/team-web-pilot", "codex/yardshift-web-ci"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: yardshift-web-pilot-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  browser-pilot:
+    name: Web build, Rust service, and two-device browser smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: . -> target
+          key: yardshift-web-server
+      - name: Install JavaScript dependencies
+        run: npm ci
+      - name: Test the frontend
+        run: npm test
+      - name: Build browser bundle
+        run: npm run build
+        env:
+          VITE_YARDSHIFT_TEAM_WEB: "1"
+      - name: Test Rust workspace and team service
+        run: |
+          cargo fmt --all --check
+          cargo test --locked -p yardshift-core -p yardshift-sync
+          cargo clippy --locked -p yardshift-core -p yardshift-sync --all-targets -- -D warnings
+          cargo build --locked --release -p yardshift-sync --bin yardshift-team-server
+      - name: Install Playwright and Chromium for CI smoke test
+        run: |
+          npm install --no-save --package-lock=false playwright
+          npx playwright install --with-deps chromium
+      - name: Exercise owner, dispatcher, viewer, revoke, and logout in real browsers
+        run: node .github/scripts/team-web-smoke.mjs
+        env:
+          YARDSHIFT_WEB_TEST_BINARY: target/release/yardshift-team-server
+          YARDSHIFT_WEB_TEST_DIST: dist
+      - name: Assemble deployable server and static bundle
+        run: |
+          mkdir -p package/web package/systemd package/nginx
+          install -m 0755 target/release/yardshift-team-server package/yardshift-team-server
+          cp -a dist/. package/web/
+          cp deploy/team/yardshift-team.service package/systemd/
+          cp deploy/team/nginx.conf.example package/nginx/
+          cp docs/YARDSHIFT-WEB-DEPLOY.md package/
+          tar -czf yardshift-web-pilot-linux-amd64.tar.gz -C package .
+          sha256sum yardshift-web-pilot-linux-amd64.tar.gz > yardshift-web-pilot-linux-amd64.tar.gz.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: yardshift-web-pilot-linux-amd64
+          path: |
+            yardshift-web-pilot-linux-amd64.tar.gz
+            yardshift-web-pilot-linux-amd64.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
