@@ -3545,6 +3545,6 @@ html[data-team-access="readonly"] :is(
 
 .ys-team-web :is(#rules-backups-card, #rules-updates-card) { display: none; }
 .ys-team-web[data-team-access="readonly"] :is(#fleet-import-issues, #ob-add-truck, #ob-paste-fleet, #fleet-add-truck, #fleet-paste-trucks) { display: none; }
-.ys-team-web:not([data-team-access="owner"]) [data-rules-shell] :is(input, select, textarea) { opacity: .65; pointer-events: none; }
+.ys-team-web:not([data-team-access="owner"]) [data-rules-shell] :is(input, select, textarea):not(#web-ntfy-form *) { opacity: .65; pointer-events: none; }
 
 .ys-team-web:not([data-team-access="owner"]) :is(#legacy-import-card, #ob-import-v05) { display: none; }
