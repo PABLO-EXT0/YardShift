@@ -24,7 +24,7 @@ function data(rowsByDay: Record<string, AssignmentRow[]>): FleetData {
     updated_at: '',
     settings: {
       primary_tour_label: 'Solo 1',
-      priority_tour_label: 'Solo 2',
+      priority_tour_label: 'Long-haul / Sleeper',
       priority_tour_match_regex: 'Solo\\s*2',
       priority_requires_sleeper: true,
       preferred_priority_tag_or_prefix: '',
@@ -71,6 +71,14 @@ describe('truck assignment history', () => {
 
     expect(filterTruckHistory(history, { start: '2026-12-30', end: '2026-12-30' })).toHaveLength(1);
     expect(filterTruckHistory(history, { start: '2026-12-31', end: '2026-12-31' })).toHaveLength(0);
+  });
+
+  it('recognizes Solo 2 from the cycle when the route has no Solo 2 token', () => {
+    const history = buildTruckHistory(data({
+      '2026-12-29': [row({ name: 'Cesar', truck: '6811372', route: 'Long haul', cycle: 'Solo2' })],
+    }), '6811372');
+
+    expect(history[0].throughDate).toBe('2026-12-30');
   });
 
   it('does not extend other priority tours into a second day', () => {

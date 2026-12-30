@@ -73,11 +73,10 @@ function explicitCarryoverStart(route: string, boardDate: string): string | null
   return diff >= 1 && diff <= 7 ? iso(candidate) : null;
 }
 
-function isTwoDayTour(row: AssignmentRow, data: FleetData): boolean {
-  // A priority flag can represent other long-haul work. Only Solo 2 is guaranteed
-  // to occupy two calendar days; do not extend every tour matched by the broad rule.
-  if (/\bsolo\s*2\b/i.test(row.route)) return true;
-  return Boolean(row.priority_tour && /\bsolo\s*2\b/i.test(data.settings.priority_tour_label ?? ''));
+function isTwoDayTour(row: AssignmentRow): boolean {
+  // Match the board's Solo 2 detection: explicit Solo 2 token in route or cycle.
+  // The broader priority flag also covers other long-haul work, so it is not enough.
+  return /\bsolo\s*2\b/i.test(row.route) || /\bsolo\s*2\b/i.test(row.cycle);
 }
 
 /** Build deduplicated assignment history from saved day schedules only. */
@@ -92,7 +91,7 @@ export function buildTruckHistory(data: FleetData, truckQuery: string): TruckHis
       if (!row.truck?.trim() || normalize(row.truck) !== needle || !row.name?.trim()) continue;
 
       const origin = explicitCarryoverStart(row.route ?? '', boardDate) ?? boardDate;
-      const throughDate = isTwoDayTour(row, data) ? shiftDay(origin, 1) : origin;
+      const throughDate = isTwoDayTour(row) ? shiftDay(origin, 1) : origin;
       const entry: TruckHistoryEntry = {
         date: origin,
         throughDate,
