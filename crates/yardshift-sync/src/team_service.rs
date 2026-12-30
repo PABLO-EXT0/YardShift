@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
-use yardshift_core::{trim_days, FleetData, SCHEMA_VERSION};
+use yardshift_core::{remember_driver_names, trim_days, FleetData, SCHEMA_VERSION};
 
 use crate::team::{
     now, sanitize_team_data, Change, Commit, CreateWorkspace, Enrollment, IdentityInput, Invite,
@@ -147,11 +147,16 @@ impl TeamService {
             .truncate(false)
             .open(path.with_extension("lock"))?;
         lock.try_lock()?;
-        let workspace: Option<Workspace> = match fs::read(&path) {
+        let mut workspace: Option<Workspace> = match fs::read(&path) {
             Ok(raw) => Some(serde_json::from_slice(&raw)?),
             Err(err) if err.kind() == io::ErrorKind::NotFound => None,
             Err(err) => return Err(err.into()),
         };
+        if let Some(workspace) = workspace.as_mut() {
+            // Migrate old snapshots before a user's first edit can remove a name.
+            // Only the in-memory copy changes until an ordinary workspace save.
+            remember_driver_names(&mut workspace.snapshot.data);
+        }
         let setup_secret = setup_secret.filter(|value| {
             value.len() >= 32 && value.len() <= 256 && value.bytes().all(|b| b.is_ascii_graphic())
         });
