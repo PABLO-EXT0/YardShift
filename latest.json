@@ -1,20 +1,20 @@
 {
-  "version": "0.1.10",
-  "notes": "- fix(ci): verify first-launch render instead of removed highway canvas (c5d3bdc)\n- perf(v0.1.10): cut RAM usage, add automatic sync, auto-save rules, and fix board/driver overlaps (19ef537)\n- feat(v0.1.9): Aurora UI overhaul, turnaround solver, alert controls, and force-assign modal (534103e)\n- v0.1.8: convert ntfy arrival alerts from Central Time to local time (9197c6f)\n- v0.1.7: confirm before reactivating blocked trucks and keep viewed date spares (0764885)\n- v0.1.7: register test_ntfy_notification command and start arrival watcher (0e7eda0)\n- v0.1.6: show newly paired devices and synced data live without restart (30c5610)\n- v0.1.6: add desktop ntfy driver arrival alerts and test button (4218a70)\n- v0.1.5: handle real issue report format and sync statuses authoritatively (802732a)\n- v0.1.4: fix sync port collision, VPN-safe multi-endpoint pairing, and race /health (b1f48c3)",
-  "pub_date": "2026-12-30T19:17:47Z",
+  "version": "0.1.11",
+  "notes": "- Derive two-day Solo 2 carry-over automatically (b75e651)\n- fix(ci): verify first-launch render instead of removed highway canvas (c5d3bdc)\n- perf(v0.1.10): cut RAM usage, add automatic sync, auto-save rules, and fix board/driver overlaps (19ef537)\n- feat(v0.1.9): Aurora UI overhaul, turnaround solver, alert controls, and force-assign modal (534103e)\n- v0.1.8: convert ntfy arrival alerts from Central Time to local time (9197c6f)\n- v0.1.7: confirm before reactivating blocked trucks and keep viewed date spares (0764885)\n- v0.1.7: register test_ntfy_notification command and start arrival watcher (0e7eda0)\n- v0.1.6: show newly paired devices and synced data live without restart (30c5610)\n- v0.1.6: add desktop ntfy driver arrival alerts and test button (4218a70)\n- v0.1.5: handle real issue report format and sync statuses authoritatively (802732a)",
+  "pub_date": "2026-12-30T21:11:00Z",
   "platforms": {
     "linux-x86_64": {
-      "url": "https://github.com/PABLO-EXT0/YardShift/releases/download/yardshift-v0.1.10/YardShift_0.1.10_amd64.AppImage",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSSGNYeUVsYVlQSzVpTVdnN3N4NVFWaWVhbW5YQ0Y3TmVlR0x1NUtLekp3WDhpQXI0UlpRQjNGSUxBUWlZa25LNG5FZ0IyTnJxREx2SVUxdnZ4SVA3eXdIQlRvbTZ6VFE4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NjU4MjY2CWZpbGU6WWFyZFNoaWZ0XzAuMS4xMF9hbWQ2NC5BcHBJbWFnZQl2ZXJzaW9uOjAuMS4xMApqeU9ydXBxekpNMEkyWllVQ2FCQmhYNFRxV1hmWGl1VHAxbXcxdWlqeWdYRmNDY1VTSEU1a0pXM2xPbzMvclh3c0FiTHQ4eWhWTlduMjFiOWVZQ1FCZz09Cg=="
+      "url": "https://github.com/PABLO-EXT0/YardShift/releases/download/yardshift-v0.1.11/YardShift_0.1.11_amd64.AppImage",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSSGNYeUVsYVlQSzdBV0IwNGJGdmZ5Q3VIbWJ5U1EveWNnelBZb1lDS1VQYlIxREVGcllHbjBiNG9sTko5ZkhjRWt5MmFPendvWnhWNzFLTnd6eXNDSEE5czNuK2NOQndjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NjY1MDU5CWZpbGU6WWFyZFNoaWZ0XzAuMS4xMV9hbWQ2NC5BcHBJbWFnZQl2ZXJzaW9uOjAuMS4xMQpiSGFlTWEvek9KTXRqWHA0V055QW9kNzdoazFoVTk5a2pzTUdCS2NFazB5a3lnWVpBa2dDREQrM3lyelp0L3k2VnJyU205R3AwUVFORUgwMTJJdHhDdz09Cg=="
     },
     "windows-x86_64": {
-      "url": "https://github.com/PABLO-EXT0/YardShift/releases/download/yardshift-v0.1.10/YardShift_0.1.10_x64-setup.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSSGNYeUVsYVlQS3lKV21qelZ2Q0d4NWkyd1l1Sitka2hFcDRGSGVlM2N3TDM5eGhtOVVNWmUrK29MYlBydW5Hb0laeUZOdU1mT0ZSc0M2UTF1WDRVcjQycytBOG9yb1FBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NjU4MjY2CWZpbGU6WWFyZFNoaWZ0XzAuMS4xMF94NjQtc2V0dXAuZXhlCXZlcnNpb246MC4xLjEwCko4WXQxRGYrNm52ajNCSkpnNlRHV1piM0YyTS9VNXorN1ByUDEwM0M3QklCbEF6dEJrdVV0MUZCM1daU00wL3J6TkZGN01heWwyaTdLaHZoTTg1eUR3PT0K"
+      "url": "https://github.com/PABLO-EXT0/YardShift/releases/download/yardshift-v0.1.11/YardShift_0.1.11_x64-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSSGNYeUVsYVlQS3dybGRiZkovNzJaNDA4ekRqWTlISEdpMC9hdWwzT3lBVGZWVTBqNFBUOE1idlNwdW9RMlQvK0NoMW8wck82a1RSYXJzN3pvbmp5cHhIYjdPUFRRendRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NjY1MDU5CWZpbGU6WWFyZFNoaWZ0XzAuMS4xMV94NjQtc2V0dXAuZXhlCXZlcnNpb246MC4xLjExCmFPUU5TcEtqdHFXTm1UZXNwMTR2WFZjVUxnSlAycm8vN3dqeklHUzdpdG9BdExkaXFwbGcyZmVLMXBmeFczdjJoeUlqanB4MTJwNXIrbjM5Mm9ydEJBPT0K"
     },
     "android-aarch64": {
-      "url": "https://github.com/PABLO-EXT0/YardShift/releases/download/yardshift-v0.1.10/YardShift-0.1.10-android-arm64.apk",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSSGNYeUVsYVlQSzdvZXlnc20vdXphUnlYUlBBTHA3K1hST2NuYkJiTVFpR05iSGdQZTFoUC8vU0krem5ML0ZXclBnK1hsYnQ3T0x3c1BhTW51b3ZCK0V0dHVpSXp6RXdjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NjU4MjY3CWZpbGU6WWFyZFNoaWZ0LTAuMS4xMC1hbmRyb2lkLWFybTY0LmFwawl2ZXJzaW9uOjAuMS4xMApNd0RHNURoRjNEU1BmZ25MZ3VJcUg4UzE3VmRBL1FxT0M0U2JMSmsrdkVSaGt3eHB4akpwWXA5djBqUEhqUUpQLys1WUwwWnNXQkluRnYzQTZTVkNDdz09Cg==",
-      "sha256": "2d27e27e19c5bb6200f5fac3a7bf0c1033655839f973546d519be4ced394bf68"
+      "url": "https://github.com/PABLO-EXT0/YardShift/releases/download/yardshift-v0.1.11/YardShift-0.1.11-android-arm64.apk",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSSGNYeUVsYVlQSzI5RUk2RHQ3RFpodkJheFd0RTQ0QkYrZWhIMXRMbDlzZHNVcVZPbG5rNG5sYkhMR0RSbU5ITm9NTUdCWjZRZGhiZEljOTFUNWZOaFBJTGg4Uk5BcFFrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NjY1MDYwCWZpbGU6WWFyZFNoaWZ0LTAuMS4xMS1hbmRyb2lkLWFybTY0LmFwawl2ZXJzaW9uOjAuMS4xMQpKZmcvSld3aCsxSGs0SFNFaVFWNnhTV1o2czN0MmRmd1Q4MUxSMTFIL1g0QlBnWXZQamFYMU8wSnhtLzZEaUl2NktpbVVBNzZ0azlsb1VubFA5em1BUT09Cg==",
+      "sha256": "261dcf79dea8b1aabdc67dbfc69f7dd8dd36b51232ef00379c38ac7535bd4c7d"
     }
   }
 }
