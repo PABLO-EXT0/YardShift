@@ -73,6 +73,14 @@ describe('truck assignment history', () => {
     expect(filterTruckHistory(history, { start: '2026-12-31', end: '2026-12-31' })).toHaveLength(0);
   });
 
+  it('does not extend other priority tours into a second day', () => {
+    const history = buildTruckHistory(data({
+      '2026-12-29': [row({ name: 'Jordan', truck: '500001', route: 'Long haul', priority_tour: true })],
+    }), '500001');
+
+    expect(history[0].throughDate).toBe('2026-12-29');
+  });
+
   it('computes week, month, and year presets as inclusive calendar ranges', () => {
     expect(historyRangeForPreset('week', '2026-12-30')).toEqual({ start: '2026-12-24', end: '2026-12-30' });
     expect(historyRangeForPreset('month', '2026-12-30')).toEqual({ start: '2026-12-01', end: '2026-12-30' });
