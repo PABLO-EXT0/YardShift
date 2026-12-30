@@ -43,7 +43,7 @@ function normalize(value: string): string {
 }
 
 function routeIdentity(route: string): string {
-  return normalize(route.replace(/(?:^|[^\\d/])\\d{1,2}\\/\\d{1,2}(?!\\d|\\/)/g, ' '));
+  return normalize(route.replace(/(?:^|[^\d/])\d{1,2}\/\d{1,2}(?!\d|\/)/g, ' '));
 }
 
 /**
