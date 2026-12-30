@@ -661,8 +661,8 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
 
             <section class="studio-card card" id="legacy-import-card">
               <div>
-                <h2 class="card-title">Import v0.5 data</h2>
-                <p class="card-desc">Paste the contents of a v0.5 <span class="mono">fleet.json</span> or choose a file.</p>
+                <h2 class="card-title">${isTeamWeb() ? 'Import starting data' : 'Import v0.5 data'}</h2>
+                <p class="card-desc">${isTeamWeb() ? 'Owner only. Review a YardShift fleet JSON file before loading it into an empty team workspace.' : 'Paste the contents of a v0.5 fleet.json or choose a file.'}</p>
               </div>
               <textarea class="textarea" id="legacy-json-input" rows="4" placeholder='{"fleet": {}, "days": {}}'></textarea>
               <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -671,7 +671,7 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
                   <input type="file" accept=".json,application/json" id="legacy-json-file" class="sr-only" />
                 </label>
                 <button type="button" class="btn btn-primary btn-sm" id="btn-import-legacy">
-                  ${icon('check', 14)} Import v0.5 data
+                  ${icon('check', 14)} ${isTeamWeb() ? 'Preview import' : 'Import v0.5 data'}
                 </button>
               </div>
             </section>

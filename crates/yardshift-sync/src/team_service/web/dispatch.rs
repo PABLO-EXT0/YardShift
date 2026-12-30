@@ -7,8 +7,9 @@ use yardshift_core::board::{
 };
 use yardshift_core::{
     can_reuse_pair, check_truck_eligibility, format_copy_trucks, format_spare_list,
-    parse_issue_report_detailed, parse_sheet, plan_assignments_with_context, spare_choices,
-    AssignmentRow, DispatchSettings, Truck, TruckStatus,
+    import_legacy_v05_json, parse_issue_report_detailed, parse_sheet,
+    plan_assignments_with_context, spare_choices, AssignmentRow, DispatchSettings, Truck,
+    TruckStatus,
 };
 
 pub(super) fn routes() -> Router<WebState> {
@@ -104,6 +105,11 @@ struct Request {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Action {
+    Undo,
+    ImportInitial {
+        json: String,
+        confirmed: bool,
+    },
     AddAssignmentRow {
         row: RowPatch,
         index: Option<usize>,
@@ -170,14 +176,14 @@ async fn board(
 ) -> WebResult<Json<Value>> {
     let store = state.service.workspace.lock().await;
     let workspace = store.as_ref().ok_or_else(ApiError::unauthorized)?;
-    authenticate_web(workspace, &headers)?;
+    let (_, actor) = authenticate_web(workspace, &headers)?;
     browser_date(&date)?;
     let data = &workspace.snapshot.data;
-    let view = build_day_view(date.trim(), data, false);
+    let view = build_day_view(date.trim(), data, can_undo(workspace, &actor));
     Ok(Json(json!({
         "date": view.date, "data": data, "rows": view.rows, "carryover_rows": view.carryover_rows,
         "issues": view.issues, "spares": view.free_spares, "spare_sleepers": view.counts.spare_sleepers,
-        "can_undo": false, "preview_mode": false,
+        "can_undo": view.can_undo, "preview_mode": false,
     })))
 }
 
@@ -191,7 +197,10 @@ async fn action(
     let mut workspace = store.as_ref().ok_or_else(ApiError::unauthorized)?.clone();
     let (_, actor) = authenticate_web(&workspace, &headers)?;
     if !actor.role.can_edit()
-        || (matches!(request.op, Action::UpdateSettings { .. }) && actor.role != Role::Owner)
+        || (matches!(
+            request.op,
+            Action::UpdateSettings { .. } | Action::ImportInitial { .. }
+        ) && actor.role != Role::Owner)
     {
         return Err(ApiError::forbidden().into());
     }
@@ -209,9 +218,49 @@ async fn action(
         .checked_add(1)
         .ok_or_else(ApiError::internal)?;
     let original = workspace.snapshot.data.clone();
-    let (message, changes) = apply(&mut workspace.snapshot.data, &key, date, rev, request.op)?;
+    let undoing = matches!(&request.op, Action::Undo);
+    let imported = matches!(&request.op, Action::ImportInitial { .. });
+    let (message, changes) = if undoing {
+        if !can_undo(&workspace, &actor) {
+            return Err(WebError(
+                StatusCode::CONFLICT,
+                "Only you can undo your latest change while it is still the current revision."
+                    .into(),
+            ));
+        }
+        let mut point = workspace.web.undo.take().ok_or_else(ApiError::internal)?;
+        for (day, schedule) in &mut point.data.days {
+            if original.days.get(day) != Some(schedule) {
+                touch_day(schedule, rev);
+            }
+        }
+        for (id, truck) in &mut point.data.fleet {
+            if original.fleet.get(id) != Some(truck) {
+                truck.updated_rev = rev;
+            }
+        }
+        workspace.snapshot.data = point.data;
+        (
+            format!("Undid workspace revision {}", request.revision),
+            Vec::new(),
+        )
+    } else {
+        apply(&mut workspace.snapshot.data, &key, date, rev, request.op)?
+    };
     if workspace.snapshot.data != original {
         normalize(&mut workspace.snapshot.data)?;
+        workspace.web.undo = if undoing
+            || imported
+            || original.settings.retention_days != workspace.snapshot.data.settings.retention_days
+        {
+            None
+        } else {
+            Some(UndoPoint {
+                member_id: actor.id.clone(),
+                revision: rev,
+                data: original,
+            })
+        };
         workspace.snapshot.revision = rev;
         workspace.snapshot.updated_at = now();
         workspace.snapshot.data.revision = rev;
@@ -230,10 +279,10 @@ async fn action(
         state.service.save(&workspace)?;
         *store = Some(workspace.clone());
     }
-    let view = build_day_view(&key, &workspace.snapshot.data, false);
+    let view = build_day_view(&key, &workspace.snapshot.data, can_undo(&workspace, &actor));
     Ok(Json(json!({
         "data": workspace.snapshot.data, "issues": view.issues, "carryover_rows": view.carryover_rows,
-        "spares": view.free_spares, "spare_sleepers": view.counts.spare_sleepers, "can_undo": false,
+        "spares": view.free_spares, "spare_sleepers": view.counts.spare_sleepers, "can_undo": view.can_undo,
         "message": message, "changes": changes,
     })))
 }
@@ -265,6 +314,27 @@ fn apply(
     let mut changes = Vec::new();
     let mut row_changed = false;
     let message = match op {
+        Action::Undo => return Err("Use the workspace undo operation.".into()),
+        Action::ImportInitial { json, confirmed } => {
+            if !confirmed {
+                return Err("Review the import preview and confirm before importing.".into());
+            }
+            ensure_empty(data)?;
+            let mut imported = parse_initial(data, &json)?;
+            for schedule in imported.days.values_mut() {
+                touch_day(schedule, rev);
+            }
+            for truck in imported.fleet.values_mut() {
+                truck.updated_rev = rev;
+            }
+            let message = format!(
+                "Imported {} trucks and {} schedule days",
+                imported.fleet.len(),
+                imported.days.len()
+            );
+            *data = imported;
+            message
+        }
         Action::AddAssignmentRow { row, index } => {
             let row = row.apply(AssignmentRow::default(), &data.settings);
             ensure_not_reserved(data, key, &row.truck)?;
@@ -537,6 +607,48 @@ fn apply(
     Ok((message, changes))
 }
 
+fn can_undo(workspace: &Workspace, actor: &Member) -> bool {
+    actor.role.can_edit()
+        && workspace.web.undo.as_ref().is_some_and(|point| {
+            point.member_id == actor.id && point.revision == workspace.snapshot.revision
+        })
+}
+
+fn ensure_empty(data: &FleetData) -> Result<(), String> {
+    if !data.fleet.is_empty() || data.days.values().any(|schedule| !schedule.rows.is_empty()) {
+        return Err(
+            "Only an empty workspace can receive a starting import. Nothing was changed.".into(),
+        );
+    }
+    Ok(())
+}
+
+fn parse_initial(existing: &FleetData, raw: &str) -> Result<FleetData, String> {
+    let source: Value =
+        serde_json::from_str(raw).map_err(|_| "Upload a valid YardShift JSON file.".to_owned())?;
+    // Accept a single desktop FleetData export or the original v0.5 format.
+    // Never accept raw server workspace stores with auth and audit metadata.
+    let mut next = if source.get("schema_version").is_some() {
+        serde_json::from_value(source)
+            .map_err(|_| "The exported YardShift data format is invalid.".to_owned())?
+    } else {
+        if source.get("fleet").is_none() && source.get("days").is_none() {
+            return Err("Use a personal YardShift fleet export, not a team server backup.".into());
+        }
+        import_legacy_v05_json(raw)
+            .map_err(|_| "The legacy YardShift fleet format is invalid.".to_owned())?
+    };
+    next.settings.retention_days = existing.settings.retention_days;
+    normalize(&mut next)
+        .map_err(|_| "The file has an unsupported schema or assignment date.".to_owned())?;
+    if next.fleet.is_empty() && next.days.values().all(|d| d.rows.is_empty()) {
+        return Err(
+            "There are no trucks or schedule rows inside the workspace retention period.".into(),
+        );
+    }
+    Ok(next)
+}
+
 fn browser_date(value: &str) -> Result<NaiveDate, String> {
     let date = validate_date(value)?;
     if value.len() != 10 || date.to_string() != value {
@@ -564,6 +676,7 @@ fn ensure_not_reserved(data: &FleetData, key: &str, truck: &str) -> Result<(), S
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Read {
+    PreviewInitialImport { json: String },
     SpareChoices { date: String, row_index: usize },
     CopyTrucks { date: String },
     CopySpares { date: String },
@@ -578,7 +691,7 @@ async fn read(
     same_origin(&state, &headers)?;
     let store = state.service.workspace.lock().await;
     let workspace = store.as_ref().ok_or_else(ApiError::unauthorized)?;
-    authenticate_web(workspace, &headers)?;
+    let (_, actor) = authenticate_web(workspace, &headers)?;
     let data = &workspace.snapshot.data;
     let rows = |date: &str, carry: bool| -> Result<Vec<AssignmentRow>, String> {
         let parsed = browser_date(date)?;
@@ -597,6 +710,16 @@ async fn read(
         Ok(rows)
     };
     let value = match request {
+        Read::PreviewInitialImport { json } => {
+            if actor.role != Role::Owner {
+                return Err(ApiError::forbidden().into());
+            }
+            ensure_empty(data)?;
+            let next = parse_initial(data, &json)?;
+            json!({ "trucks": next.fleet.len(), "days": next.days.len(),
+                "rows": next.days.values().map(|d| d.rows.len()).sum::<usize>(),
+                "retention_days": next.settings.retention_days })
+        }
         Read::SpareChoices { date, row_index } => json!(spare_choices(
             row_index,
             &rows(&date, true)?,
@@ -618,4 +741,74 @@ async fn read(
         }
     };
     Ok(Json(value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_preview_preserves_team_retention_and_discards_outdated_days() {
+        let mut existing = FleetData::default();
+        existing.settings.retention_days = 365;
+        let old = (Utc::now().date_naive() - Duration::days(366)).to_string();
+        let today = Utc::now().date_naive().to_string();
+        let legacy = json!({
+            "fleet": { "TEST-101": { "status": "active", "make": "Fixture" } },
+            "days": {
+                (old): [{ "name": "Old fixture" }],
+                (today.clone()): [{ "name": "New fixture", "truck": "TEST-101" }],
+            },
+        });
+        let result = parse_initial(&existing, &legacy.to_string()).unwrap();
+        assert_eq!(result.settings.retention_days, 365);
+        assert!(result.fleet.contains_key("TEST-101"));
+        assert_eq!(result.days.len(), 1);
+        assert_eq!(result.days[&today].rows[0].name, "New fixture");
+        assert!(ensure_empty(&result).is_err());
+    }
+
+    #[test]
+    fn initial_import_requires_explicit_confirmation_and_an_empty_workspace() {
+        let mut existing = FleetData::default();
+        let date = Utc::now().date_naive();
+        let key = date.to_string();
+        let raw = r#"{"fleet":{"FIXTURE-2":{"status":"active","make":"Fixture"}}}"#;
+        assert!(apply(
+            &mut existing,
+            &key,
+            date,
+            1,
+            Action::ImportInitial {
+                json: raw.into(),
+                confirmed: false,
+            }
+        )
+        .is_err());
+        assert!(existing.fleet.is_empty());
+        apply(
+            &mut existing,
+            &key,
+            date,
+            1,
+            Action::ImportInitial {
+                json: raw.into(),
+                confirmed: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(existing.fleet["FIXTURE-2"].updated_rev, 1);
+        assert!(apply(
+            &mut existing,
+            &key,
+            date,
+            2,
+            Action::ImportInitial {
+                json: raw.into(),
+                confirmed: true,
+            }
+        )
+        .is_err());
+        assert_eq!(existing.fleet["FIXTURE-2"].updated_rev, 1);
+    }
 }

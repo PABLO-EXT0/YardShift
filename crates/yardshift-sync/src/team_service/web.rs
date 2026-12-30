@@ -10,6 +10,15 @@ const SESSION_HOURS: i64 = 12;
 pub(super) struct Accounts {
     users: BTreeMap<String, Account>,
     sessions: BTreeMap<String, Session>,
+    #[serde(default)]
+    undo: Option<UndoPoint>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct UndoPoint {
+    member_id: String,
+    revision: u64,
+    data: FleetData,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

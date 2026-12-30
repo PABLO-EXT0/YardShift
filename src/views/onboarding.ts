@@ -87,6 +87,7 @@ export function renderOnboarding(container: HTMLElement): void {
   container.querySelector('#ob-import-v05')?.addEventListener('click', () => {
     setView('rules');
     setTimeout(() => {
+      document.querySelector<HTMLButtonElement>('[data-rules-tab=system]')?.click();
       document.getElementById('legacy-import-card')?.scrollIntoView({ behavior: 'smooth' });
     }, 60);
   });

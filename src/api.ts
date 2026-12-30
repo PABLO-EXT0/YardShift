@@ -1224,7 +1224,7 @@ export async function copySpares(input: CopySparesInput): Promise<string> {
 }
 
 export async function undo(date = todayIso()): Promise<MutationResult> {
-  if (isTeamWeb()) throw new Error('Shared changes are recorded in the activity log. Undo is not available in the team pilot.');
+  if (isTeamWeb()) return webAction('undo', date, {});
   if (isTauriRuntime()) {
     const state = await invoke<TauriLoadStateResponse>('undo');
     const day = await invoke<TauriDayViewResponse>('get_day_view', { date });
@@ -1274,7 +1274,7 @@ export async function restoreBackup(input: RestoreBackupInput): Promise<Mutation
 
 export async function importLegacyV05(input: ImportLegacyV05Input): Promise<MutationResult> {
   const date = input.date || todayIso();
-  if (isTeamWeb()) throw new Error('Legacy import is only available in the desktop app.');
+  if (isTeamWeb()) return webAction('import_initial', input.date ?? todayIso(), { json: input.json, confirmed: true });
   if (isTauriRuntime()) {
     const data = await invoke<FleetData>('import_legacy_v05', {
       jsonOrPath: input.json || null,
