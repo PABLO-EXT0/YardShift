@@ -368,6 +368,9 @@ pub struct FleetData {
     pub fleet: BTreeMap<String, Truck>,
     #[serde(default)]
     pub days: BTreeMap<String, DaySchedule>,
+    /// Names confirmed by saved assignments, retained independently of history.
+    #[serde(default)]
+    pub driver_names: Vec<String>,
     #[serde(default)]
     pub issues_updated_at: String,
 }
@@ -393,6 +396,7 @@ impl FleetData {
             settings: DispatchSettings::default(),
             fleet: BTreeMap::new(),
             days: BTreeMap::new(),
+            driver_names: Vec::new(),
             issues_updated_at: String::new(),
         }
     }

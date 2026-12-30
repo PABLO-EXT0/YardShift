@@ -203,6 +203,7 @@ try {
   const auditBefore = await sameOriginJson(owner, '/web/audit');
   const privateSave = await updateRules(dispatch.page, {
     preferred_priority_tag_or_prefix: 'FIXTURE-DISPATCH',
+    priority_tour_match_regex: 'fixture-priority',
     hidden_issue_codes: [],
     alert_colors: { duplicate: 'mint' },
   });
@@ -225,7 +226,11 @@ try {
       'TRK-101': { make: 'Fixture Truck', sleep: false, status: 'Active', geo: true, note: '' },
       'SLP-201': { make: 'Fixture Sleeper', sleep: true, status: 'On hold', geo: false, note: 'Fixture service' },
     },
-    days: { [priorDate]: [{ name: 'Fixture Driver', truck: 'TRK-101', time: '05:00', route: 'Solo 2', cycle: 'OK', solo: true, lock: true, exception: '' }] },
+    days: { [priorDate]: [
+      { name: 'Fixture Driver', truck: 'TRK-101', time: '05:00', route: 'Solo 2', cycle: 'OK', solo: true, lock: true, exception: '' },
+      { name: 'Fixture Alex', truck: '', time: '06:00', route: 'Local' },
+      { name: 'Fixture Alexis', truck: '', time: '07:00', route: 'Local' },
+    ] },
     updated: `${priorDate}T12:00:00Z`,
   });
   const importPreview = await sameOriginJson(owner, '/web/read', 'POST', {
@@ -234,7 +239,7 @@ try {
   assert.equal(importPreview.status, 200, 'Owner must be able to preview the initial import.');
   assert.equal(importPreview.body.trucks, 2);
   assert.equal(importPreview.body.days, 1);
-  assert.equal(importPreview.body.rows, 1);
+  assert.equal(importPreview.body.rows, 3);
   const nonOwnerPreview = await sameOriginJson(dispatch.page, '/web/read', 'POST', {
     kind: 'preview_initial_import', json: initialImportFixture,
   });
@@ -297,14 +302,39 @@ try {
   assert.equal(reserved.status, 422, 'The browser must refuse to reassign a carried-over truck.');
   const mutation = await sameOriginJson(dispatch.page, '/web/action', 'POST', {
     date, revision: before.body.data.revision, kind: 'add_assignment_row',
-    row: { name: 'Fictional CI Driver', truck: '', time: '09:00', route: 'Local' },
+    row: { name: 'Fictional CI Driver', truck: '', time: '09:00', route: 'fixture-priority' },
   });
   assert.equal(mutation.status, 200, 'Dispatcher must be able to change the board.');
   const shared = await sameOriginJson(secondDevice.page, `/web/board/${date}`);
   assert.equal(shared.status, 200);
   assert.ok(!JSON.stringify(shared.body).includes(fixtureTopic), 'Shared board must never contain a personal topic.');
-  assert.ok(shared.body.rows.some(row => row.name === 'Fictional CI Driver'), 'A second device must fetch the saved mutation.');
+  assert.ok(shared.body.rows.some(row => row.name === 'Fictional CI Driver' && row.priority_tour), 'The actor’s personal tour rule must apply to the explicitly saved shared row.');
   assert.equal(shared.body.data.updated_by, dispatch.session.member.id, 'Saved attribution must come from the authenticated account, not a client-supplied username.');
+
+  await secondDevice.page.reload({ waitUntil: 'domcontentloaded' });
+  await secondDevice.page.locator('#team-web-auth').waitFor({ state: 'detached' });
+  await secondDevice.page.locator('[data-nav-view="board"]').click();
+  await secondDevice.page.locator('#board-list').getByText('Fictional CI Driver', { exact: true }).waitFor({ state: 'visible' });
+  await secondDevice.page.locator('#btn-add-row').click();
+  const driverInput = secondDevice.page.locator('#row-composer-form input[name="name"]');
+  await driverInput.fill('fictional ci');
+  const driverSuggestion = secondDevice.page.getByRole('option', { name: 'Fictional CI Driver' });
+  await driverSuggestion.waitFor({ state: 'visible' });
+  await driverInput.press('ArrowDown');
+  await driverInput.press('Enter');
+  assert.equal(await driverInput.inputValue(), 'Fictional CI Driver', 'A different device must suggest and keyboard-select a driver saved to the shared board.');
+  await secondDevice.page.locator('#row-composer-form [data-close-modal]').click();
+  assert.ok(shared.body.data.driver_names.includes('Fictional CI Driver'), 'Saved drivers are recorded separately from assignment history.');
+  await secondDevice.page.locator('#tb-tomorrow').click();
+  await secondDevice.page.waitForFunction(() => document.querySelector('#tb-tomorrow')?.classList.contains('btn-primary'));
+  await secondDevice.page.locator('#board-list').getByText('No rows on this day yet').waitFor({ state: 'visible' });
+  await secondDevice.page.locator('#btn-add-row').click();
+  await driverInput.fill('fixture al');
+  await secondDevice.page.getByRole('option', { name: 'Fixture Alex', exact: true }).waitFor({ state: 'visible' });
+  await secondDevice.page.getByRole('option', { name: 'Fixture Alexis', exact: true }).click();
+  assert.equal(await driverInput.inputValue(), 'Fixture Alexis', 'A blank future board offers both historically saved drivers and supports pointer selection.');
+  await secondDevice.page.locator('#row-composer-form [data-close-modal]').click();
+  await secondDevice.page.locator('#tb-today').click();
 
   const dispatcherUndoState = await sameOriginJson(dispatch.page, `/web/board/${date}`);
   const ownerUndoState = await sameOriginJson(owner, `/web/board/${date}`);

@@ -690,6 +690,40 @@ input[type="checkbox"]:disabled {
   gap: 6px;
 }
 
+.ys-driver-autocomplete {
+  position: relative;
+}
+
+.ys-driver-options {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 2px);
+  right: 0;
+  left: 0;
+  max-height: 220px;
+  margin: 0;
+  padding: 5px;
+  overflow-y: auto;
+  list-style: none;
+  background: var(--surface-solid);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-control);
+  box-shadow: var(--studio-shadow);
+}
+
+.ys-driver-option {
+  padding: 10px 12px;
+  border-radius: 7px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.ys-driver-option:hover,
+.ys-driver-option.is-active {
+  background: var(--surface-hover);
+  color: var(--accent-hover);
+}
+
 .field-label {
   font-size: 12px;
   font-weight: 500;

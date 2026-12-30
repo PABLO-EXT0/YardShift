@@ -78,6 +78,7 @@ export interface FleetData {
   settings: DispatchSettings;
   fleet: Record<string, Truck>;
   days: Record<string, DaySchedule>;
+  driver_names?: string[];
   issues_updated_at: string;
 }
 

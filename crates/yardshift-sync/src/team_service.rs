@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
-use yardshift_core::{trim_days, FleetData, SCHEMA_VERSION};
+use yardshift_core::{remember_driver_names, trim_days, FleetData, SCHEMA_VERSION};
 
 use crate::team::{
     now, sanitize_team_data, Change, Commit, CreateWorkspace, Enrollment, IdentityInput, Invite,
@@ -154,6 +154,9 @@ impl TeamService {
         };
         if let Some(workspace) = workspace.as_mut() {
             web::migrate_preferences(workspace);
+            // Migrate old snapshots before a user's first edit can remove a name.
+            // Only the in-memory copy changes until an ordinary workspace save.
+            remember_driver_names(&mut workspace.snapshot.data);
         }
         let setup_secret = setup_secret.filter(|value| {
             value.len() >= 32 && value.len() <= 256 && value.bytes().all(|b| b.is_ascii_graphic())
