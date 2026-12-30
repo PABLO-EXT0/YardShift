@@ -6,12 +6,12 @@ use chrono::NaiveDate;
 use serde::Serialize;
 use tauri::{AppHandle, State};
 use yardshift_core::{
-    can_reuse_pair, check_truck_eligibility, format_copy_trucks, format_spare_list, free_spares,
-    import_legacy_v05_json, list_backups as core_list_backups, parse_issue_report_detailed,
-    parse_sheet, plan_assignments_with_context, restore_backup as core_restore_backup,
-    spare_choices as core_spare_choices, validate_issues_for_date, AssignmentRow, DaySchedule,
-    DispatchSettings, FleetData, IssueSeverity, PasteMode, PendingReactivation, RowIssue, Truck,
-    TruckStatus,
+    can_reuse_pair, carryover_date_label, check_truck_eligibility, format_copy_trucks,
+    format_spare_list, free_spares, import_legacy_v05_json, list_backups as core_list_backups,
+    parse_issue_report_detailed, parse_sheet, plan_assignments_with_context,
+    restore_backup as core_restore_backup, spare_choices as core_spare_choices,
+    validate_issues_for_date, AssignmentRow, DaySchedule, DispatchSettings, FleetData,
+    IssueSeverity, PasteMode, PendingReactivation, RowIssue, Truck, TruckStatus,
 };
 use yardshift_sync::server::HealthResponse;
 use yardshift_sync::{MergeSummary, PairingOffer, PeerRecord, SyncClient};
@@ -44,10 +44,17 @@ pub struct DayViewCounts {
 pub struct DayViewResponse {
     pub date: String,
     pub rows: Vec<AssignmentRow>,
+    pub carryover_rows: Vec<CarryoverRow>,
     pub issues: Vec<Vec<RowIssue>>,
     pub free_spares: Vec<String>,
     pub counts: DayViewCounts,
     pub can_undo: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CarryoverRow {
+    pub row: AssignmentRow,
+    pub origin_date: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -106,6 +113,89 @@ fn recent_days_rows(data: &FleetData, date: NaiveDate, lookback: i64) -> Vec<Vec
         .collect()
 }
 
+fn is_solo_two(row: &AssignmentRow) -> bool {
+    [row.route.as_str(), row.cycle.as_str()]
+        .iter()
+        .any(|value| {
+            let lower = value.to_ascii_lowercase();
+            let mut words = lower
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .filter(|word| !word.is_empty());
+            let mut last = "";
+            words.any(|word| {
+                let matches = word == "solo2" || (last == "solo" && word == "2");
+                last = word;
+                matches
+            })
+        })
+}
+
+fn previous_day_solo2_rows(data: &FleetData, date: NaiveDate) -> Vec<CarryoverRow> {
+    let today = data.days.get(&date.format("%Y-%m-%d").to_string());
+    previous_day_solo2_starts(data, date)
+        .into_iter()
+        .filter(|entry| {
+            !today.is_some_and(|day| {
+                day.rows
+                    .iter()
+                    .any(|candidate| legacy_matches(candidate, entry, date))
+            })
+        })
+        .collect()
+}
+
+fn legacy_matches(candidate: &AssignmentRow, entry: &CarryoverRow, date: NaiveDate) -> bool {
+    candidate
+        .name
+        .trim()
+        .eq_ignore_ascii_case(entry.row.name.trim())
+        && candidate
+            .truck
+            .trim()
+            .eq_ignore_ascii_case(entry.row.truck.trim())
+        && carryover_date_label(&candidate.route, date).as_deref()
+            == Some(
+                (date - chrono::Duration::days(1))
+                    .format("%-m/%-d")
+                    .to_string()
+                    .as_str(),
+            )
+}
+
+fn previous_day_solo2_starts(data: &FleetData, date: NaiveDate) -> Vec<CarryoverRow> {
+    let origin = date - chrono::Duration::days(1);
+    let origin_key = origin.format("%Y-%m-%d").to_string();
+    let Some(previous) = data.days.get(&origin_key) else {
+        return Vec::new();
+    };
+    let mut result = Vec::new();
+    for row in &previous.rows {
+        if !is_solo_two(row) || !row.is_active() || row.truck.trim().is_empty() {
+            continue;
+        }
+        // Historical/date-marked carryovers must not roll forward again.
+        if carryover_date_label(&row.route, origin).is_some() {
+            continue;
+        }
+        result.push(CarryoverRow {
+            row: row.clone(),
+            origin_date: origin_key.clone(),
+        });
+    }
+    result
+}
+
+fn is_reserved_carryover_truck(data: &FleetData, date: &str, truck: &str) -> bool {
+    let Ok(day) = validate_date(date) else {
+        return false;
+    };
+    let key = truck.trim();
+    !key.is_empty()
+        && previous_day_solo2_starts(data, day)
+            .iter()
+            .any(|entry| entry.row.truck.trim().eq_ignore_ascii_case(key))
+}
+
 fn build_day_view(date: &str, data: &FleetData, can_undo: bool) -> DayViewResponse {
     let rows = data
         .days
@@ -113,8 +203,23 @@ fn build_day_view(date: &str, data: &FleetData, can_undo: bool) -> DayViewRespon
         .map(|d| d.rows.clone())
         .unwrap_or_default();
     let board_date = NaiveDate::parse_from_str(date, "%Y-%m-%d").ok();
-    let issues = validate_issues_for_date(&rows, &data.fleet, &data.settings, board_date);
-    let spares = free_spares(&rows, &data.fleet);
+    let carryover_rows = board_date
+        .map(|d| previous_day_solo2_rows(data, d))
+        .unwrap_or_default();
+    let mut validation_rows = rows.clone();
+    validation_rows.extend(carryover_rows.iter().map(|entry| {
+        let mut row = entry.row.clone();
+        // Tag the transient validation row so the existing validator identifies
+        // duplicate carryovers and calculates sleeper reserve from all occupancy.
+        if let Some(origin) = board_date.map(|d| d - chrono::Duration::days(1)) {
+            row.route = format!("{} {}", row.route, origin.format("%-m/%-d"));
+        }
+        row
+    }));
+    let mut issues =
+        validate_issues_for_date(&validation_rows, &data.fleet, &data.settings, board_date);
+    issues.truncate(rows.len());
+    let spares = free_spares(&validation_rows, &data.fleet);
     let spare_sleepers = spares
         .iter()
         .filter(|id| data.fleet.get(*id).map(|t| t.is_sleeper).unwrap_or(false))
@@ -157,6 +262,7 @@ fn build_day_view(date: &str, data: &FleetData, can_undo: bool) -> DayViewRespon
     DayViewResponse {
         date: date.to_string(),
         rows,
+        carryover_rows,
         issues,
         free_spares: spares,
         counts,
@@ -240,9 +346,15 @@ pub async fn add_assignment_row(
     let date_key = date.trim().to_string();
     let (latest, view) = {
         let mut inner = state.lock_inner()?;
+        let row = normalize_row(row, &inner.data.settings);
+        if is_reserved_carryover_truck(&inner.data, &date_key, &row.truck) {
+            return Err(format!(
+                "{} is reserved for yesterday's Solo 2 carry-over.",
+                row.truck
+            ));
+        }
         AppState::push_undo(&mut inner);
         let device_id = inner.identity.device_id().to_string();
-        let row = normalize_row(row, &inner.data.settings);
         let new_rev = inner.data.revision.saturating_add(1);
         let day = inner.data.days.entry(date_key.clone()).or_default();
         let idx = insert_index.unwrap_or(day.rows.len()).min(day.rows.len());
@@ -277,9 +389,24 @@ pub async fn update_assignment_row(
         if index >= row_count {
             return Err(format!("Row index {index} out of range (len {row_count})."));
         }
+        let row = normalize_row(row, &inner.data.settings);
+        let current_truck = inner
+            .data
+            .days
+            .get(&date_key)
+            .and_then(|d| d.rows.get(index))
+            .map(|r| r.truck.trim().to_uppercase())
+            .unwrap_or_default();
+        if is_reserved_carryover_truck(&inner.data, &date_key, &row.truck)
+            && !row.truck.trim().eq_ignore_ascii_case(&current_truck)
+        {
+            return Err(format!(
+                "{} is reserved for yesterday's Solo 2 carry-over.",
+                row.truck
+            ));
+        }
         AppState::push_undo(&mut inner);
         let device_id = inner.identity.device_id().to_string();
-        let row = normalize_row(row, &inner.data.settings);
         let new_rev = inner.data.revision.saturating_add(1);
         if let Some(day) = inner.data.days.get_mut(&date_key) {
             day.rows[index] = row;
@@ -493,9 +620,24 @@ pub async fn swap_or_replace(
         let target_row = day_ref.rows[target_row_index].clone();
         let current_target_unit = target_row.truck.trim().to_uppercase();
 
+        if source_row_index.is_some_and(|src| src != target_row_index)
+            && normalized_unit != current_target_unit
+            && is_reserved_carryover_truck(&inner.data, &date_key, &current_target_unit)
+        {
+            return Err(format!(
+                "{current_target_unit} is reserved for yesterday's Solo 2 carry-over."
+            ));
+        }
         if !normalized_unit.is_empty() {
             if !inner.data.fleet.contains_key(&normalized_unit) {
                 return Err(format!("{normalized_unit}: Unknown truck"));
+            }
+            if normalized_unit != current_target_unit
+                && is_reserved_carryover_truck(&inner.data, &date_key, &normalized_unit)
+            {
+                return Err(format!(
+                    "{normalized_unit} is reserved for yesterday's Solo 2 carry-over."
+                ));
             }
 
             if !allow_exception {
@@ -639,12 +781,22 @@ pub fn spare_choices(
 ) -> Result<Vec<String>, String> {
     validate_date(&date)?;
     let inner = state.lock_inner()?;
-    let Some(day) = inner.data.days.get(date.trim()) else {
-        return Ok(Vec::new());
-    };
+    let rows = inner
+        .data
+        .days
+        .get(date.trim())
+        .map(|d| d.rows.clone())
+        .unwrap_or_default();
+    let date = validate_date(&date)?;
+    let mut rows = rows;
+    rows.extend(
+        previous_day_solo2_rows(&inner.data, date)
+            .into_iter()
+            .map(|entry| entry.row),
+    );
     Ok(core_spare_choices(
         row_index,
-        &day.rows,
+        &rows,
         &inner.data.fleet,
         &inner.data.settings,
     ))
@@ -671,8 +823,15 @@ pub async fn auto_assign(
         }
         let recent = recent_days_rows(&inner.data, parsed_date, 3);
         let recent_refs: Vec<&[AssignmentRow]> = recent.iter().map(Vec::as_slice).collect();
+        let carryovers = previous_day_solo2_rows(&inner.data, parsed_date);
+        let mut planning_rows = existing.clone();
+        planning_rows.extend(carryovers.iter().map(|entry| {
+            let mut row = entry.row.clone();
+            row.locked = true;
+            row
+        }));
         let assigned = plan_assignments_with_context(
-            &existing,
+            &planning_rows,
             &inner.data.fleet,
             &recent_refs,
             &inner.data.settings,
@@ -684,7 +843,7 @@ pub async fn auto_assign(
         let device_id = inner.identity.device_id().to_string();
         let new_rev = inner.data.revision.saturating_add(1);
         let day = inner.data.days.entry(date_key.clone()).or_default();
-        day.rows = assigned;
+        day.rows = assigned.into_iter().take(existing.len()).collect();
         touch_day(day, new_rev);
         AppState::bump_revision(&mut inner.data, &device_id);
         state.persist_data(&mut inner.data)?;
@@ -715,6 +874,18 @@ pub async fn parse_and_apply_sheet(
             .unwrap_or_default();
         let parsed = parse_sheet(&text, paste_mode, &existing, &inner.data.settings)
             .map_err(|e| e.to_string())?;
+        let board_date = validate_date(&date_key)?;
+        let reserved = previous_day_solo2_starts(&inner.data, board_date);
+        if parsed.iter().any(|row| {
+            reserved.iter().any(|entry| {
+                row.truck
+                    .trim()
+                    .eq_ignore_ascii_case(entry.row.truck.trim())
+                    && !legacy_matches(row, entry, board_date)
+            })
+        }) {
+            return Err("Paste includes a truck still reserved for yesterday's Solo 2 carry-over. Remove or replace that truck and paste again.".into());
+        }
 
         AppState::push_undo(&mut inner);
         let device_id = inner.identity.device_id().to_string();
@@ -954,17 +1125,22 @@ pub fn copy_trucks(state: State<'_, AppState>, date: String) -> Result<String, S
 
 #[tauri::command]
 pub fn copy_spares(state: State<'_, AppState>, date: String) -> Result<String, String> {
-    validate_date(&date)?;
+    let parsed_date = validate_date(&date)?;
     let inner = state.lock_inner()?;
-    let rows = inner
+    let mut rows = inner
         .data
         .days
         .get(date.trim())
-        .map(|d| d.rows.as_slice())
-        .unwrap_or(&[]);
+        .map(|d| d.rows.clone())
+        .unwrap_or_default();
+    rows.extend(
+        previous_day_solo2_rows(&inner.data, parsed_date)
+            .into_iter()
+            .map(|entry| entry.row),
+    );
     Ok(format_spare_list(
         &inner.data.fleet,
-        rows,
+        &rows,
         &inner.data.settings,
     ))
 }
@@ -1490,6 +1666,83 @@ mod pairing_race_tests {
         assert_eq!(winner.as_deref(), Some(live_url.as_str()));
 
         handle.shutdown().await;
+    }
+}
+
+#[cfg(test)]
+mod solo2_carryover_tests {
+    use super::{build_day_view, is_reserved_carryover_truck, previous_day_solo2_rows};
+    use chrono::NaiveDate;
+    use yardshift_core::{AssignmentRow, DaySchedule, FleetData};
+
+    fn row(name: &str, truck: &str, route: &str) -> AssignmentRow {
+        AssignmentRow {
+            name: name.into(),
+            truck: truck.into(),
+            route: route.into(),
+            ..Default::default()
+        }
+    }
+
+    fn day(rows: Vec<AssignmentRow>) -> DaySchedule {
+        DaySchedule {
+            rows,
+            updated_rev: 1,
+            updated_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn derives_only_yesterdays_solo_two_and_does_not_repeat_historical_rows() {
+        let mut data = FleetData::empty();
+        data.days.insert(
+            "2026-12-29".into(),
+            day(vec![
+                row("Driver One", "T-01", "Solo2 12/29"),
+                row("Driver Two", "T-02", "Solo 1"),
+                row("Driver Three", "T-03", "Solo 2 12/28"),
+            ]),
+        );
+        let result = previous_day_solo2_rows(&data, NaiveDate::from_ymd_opt(2026, 12, 30).unwrap());
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].row.truck, "T-01");
+        assert_eq!(result[0].origin_date, "2026-12-29");
+        assert!(
+            previous_day_solo2_rows(&data, NaiveDate::from_ymd_opt(2026, 12, 31).unwrap())
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn legacy_dated_carryover_is_not_duplicated_and_reserved_truck_is_not_spare() {
+        let mut data = FleetData::empty();
+        data.fleet.insert(
+            "T-01".into(),
+            yardshift_core::Truck {
+                id: "T-01".into(),
+                make: "Test".into(),
+                is_sleeper: true,
+                tags: vec![],
+                status: yardshift_core::TruckStatus::Active,
+                flagged: false,
+                note: String::new(),
+                pinned_status: false,
+                updated_rev: 1,
+            },
+        );
+        data.days.insert(
+            "2026-12-29".into(),
+            day(vec![row("Driver One", "T-01", "Solo 2")]),
+        );
+        data.days.insert(
+            "2026-12-30".into(),
+            day(vec![row("Driver One", "T-01", "Solo 2 12/29")]),
+        );
+        let date = NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+        assert!(previous_day_solo2_rows(&data, date).is_empty());
+        assert!(is_reserved_carryover_truck(&data, "2026-12-30", "T-01"));
+        let view = build_day_view("2026-12-30", &data, false);
+        assert!(view.free_spares.is_empty());
     }
 }
 
