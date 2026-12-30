@@ -477,5 +477,8 @@ if (isTauriRuntime()) {
     await listen('yardshift:data-changed', () => {
       void loadBoard(state.date);
     });
+    // A very fast startup pull can finish before the webview subscribes.
+    await refreshTeamStatus();
+    if (hasTeamWorkspace()) void loadBoard(state.date);
   })().catch(() => {});
 }

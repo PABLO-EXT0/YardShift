@@ -278,13 +278,17 @@ pub async fn synchronize(app: &AppHandle, state: &AppState) -> Result<Option<Sta
                 next.last_error = None;
                 next.last_synced_at = Some(now());
                 let advanced = snapshot.revision != session.snapshot.revision;
+                let own_commit = session
+                    .pending
+                    .as_ref()
+                    .is_some_and(|p| p.base_revision.checked_add(1) == Some(snapshot.revision));
                 refresh_data = advanced || next.pending.is_some();
                 next.snapshot = snapshot;
                 next.pending = None;
                 if refresh_data {
                     next.save(&state.team_path)?;
                     inner.data = next.data().clone();
-                    if advanced {
+                    if advanced && !own_commit {
                         inner.undo_stack.clear();
                     }
                 }
