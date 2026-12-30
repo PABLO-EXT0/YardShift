@@ -209,6 +209,7 @@ const DEMO_PREVIEW_ROWS: LivePreviewRow[] = [
   },
 ];
 
+let lastSavedRetentionDays = 14;
 let autoSaveTimer: number | null = null;
 let lastShellSettingsRev = -1;
 let lastSystemBackupsSig = '';
@@ -398,7 +399,6 @@ function setAutosavePill(shell: HTMLElement, text: string, tone: 'saved' | 'savi
 function mountRulesShell(container: HTMLElement): HTMLElement {
   const snap = state.snapshot!;
   const s = snap.data.settings;
-  let lastSavedRetentionDays = s.retention_days;
   const ntfyPriority = [3, 4, 5].includes(Number(s.ntfy_priority)) ? Number(s.ntfy_priority) : 5;
   const ntfyTimezone = (s.ntfy_timezone ?? '').trim() || 'America/Chicago';
   const hiddenSet = new Set((s.hidden_issue_codes ?? []).map((c) => c.trim().toLowerCase()));
