@@ -72,7 +72,7 @@ export function closeOverlay(): void {
   if (root) root.innerHTML = '';
 }
 
-function mountOverlay(html: string, onMount: (root: HTMLElement) => void): void {
+export function mountOverlay(html: string, onMount: (root: HTMLElement) => void): void {
   closeOverlay();
   const root = getOverlayRoot();
   root.innerHTML = html;
@@ -93,7 +93,7 @@ function mountOverlay(html: string, onMount: (root: HTMLElement) => void): void 
 
 type ModalIconTone = 'sky' | 'amber' | 'danger' | 'mint';
 
-function modalHeaderHtml(opts: {
+export function modalHeaderHtml(opts: {
   id: string;
   title: string;
   subtitle?: string;
@@ -1266,6 +1266,7 @@ export function openQrSyncModal(): void {
           <div id="qr-action-panel" hidden></div>
         </div>
         <div class="modal-footer">
+          <button type="button" class="btn btn-sm" id="btn-open-team-sync">Team Sync</button>
           <button type="button" class="btn btn-ghost" data-close-modal>Close</button>
         </div>
       </div>
@@ -1273,6 +1274,9 @@ export function openQrSyncModal(): void {
   `;
 
   mountOverlay(html, (root) => {
+    root.querySelector('#btn-open-team-sync')?.addEventListener('click', () =>
+      window.dispatchEvent(new Event('yardshift:open-team')),
+    );
     let mediaStream: MediaStream | null = null;
     let scanRaf: number | null = null;
     let pollTimer: number | null = null;

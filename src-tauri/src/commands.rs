@@ -301,7 +301,7 @@ pub fn load_state(app: AppHandle, state: State<'_, AppState>) -> Result<LoadStat
         data_dir: state.data_dir.display().to_string(),
         platform: std::env::consts::OS.to_string(),
         version: app.package_info().version.to_string(),
-        has_legacy_v05: has_legacy_v05_file(),
+        has_legacy_v05: inner.team.is_none() && has_legacy_v05_file(),
         can_undo: !inner.undo_stack.is_empty(),
     })
 }
@@ -322,13 +322,15 @@ pub async fn save_settings(
     state: State<'_, AppState>,
     settings: DispatchSettings,
 ) -> Result<FleetData, String> {
+    let _mode = state.team_gate.lock().await;
     let latest = {
         let mut inner = state.lock_inner()?;
+        crate::team::require_edit(&inner, true)?;
         AppState::push_undo(&mut inner);
         let device_id = inner.identity.device_id().to_string();
         inner.data.settings = settings;
         AppState::bump_revision(&mut inner.data, &device_id);
-        state.persist_data(&mut inner.data)?;
+        state.persist_active(&mut inner)?;
         inner.data.clone()
     };
     state.sync_data_to_server(latest.clone()).await;
@@ -342,10 +344,12 @@ pub async fn add_assignment_row(
     row: AssignmentRow,
     insert_index: Option<usize>,
 ) -> Result<DayViewResponse, String> {
+    let _mode = state.team_gate.lock().await;
     validate_date(&date)?;
     let date_key = date.trim().to_string();
     let (latest, view) = {
         let mut inner = state.lock_inner()?;
+        crate::team::require_edit(&inner, false)?;
         let row = normalize_row(row, &inner.data.settings);
         if is_reserved_carryover_truck(&inner.data, &date_key, &row.truck) {
             return Err(format!(
@@ -361,7 +365,7 @@ pub async fn add_assignment_row(
         day.rows.insert(idx, row);
         touch_day(day, new_rev);
         AppState::bump_revision(&mut inner.data, &device_id);
-        state.persist_data(&mut inner.data)?;
+        state.persist_active(&mut inner)?;
         let view = build_day_view(&date_key, &inner.data, !inner.undo_stack.is_empty());
         (inner.data.clone(), view)
     };
@@ -376,10 +380,12 @@ pub async fn update_assignment_row(
     index: usize,
     row: AssignmentRow,
 ) -> Result<DayViewResponse, String> {
+    let _mode = state.team_gate.lock().await;
     validate_date(&date)?;
     let date_key = date.trim().to_string();
     let (latest, view) = {
         let mut inner = state.lock_inner()?;
+        crate::team::require_edit(&inner, false)?;
         let row_count = inner
             .data
             .days
@@ -413,7 +419,7 @@ pub async fn update_assignment_row(
             touch_day(day, new_rev);
         }
         AppState::bump_revision(&mut inner.data, &device_id);
-        state.persist_data(&mut inner.data)?;
+        state.persist_active(&mut inner)?;
         let view = build_day_view(&date_key, &inner.data, !inner.undo_stack.is_empty());
         (inner.data.clone(), view)
     };
@@ -427,10 +433,12 @@ pub async fn delete_assignment_row(
     date: String,
     index: usize,
 ) -> Result<DayViewResponse, String> {
+    let _mode = state.team_gate.lock().await;
     validate_date(&date)?;
     let date_key = date.trim().to_string();
     let (latest, view) = {
         let mut inner = state.lock_inner()?;
+        crate::team::require_edit(&inner, false)?;
         let row_count = inner
             .data
             .days
@@ -448,7 +456,7 @@ pub async fn delete_assignment_row(
             touch_day(day, new_rev);
         }
         AppState::bump_revision(&mut inner.data, &device_id);
-        state.persist_data(&mut inner.data)?;
+        state.persist_active(&mut inner)?;
         let view = build_day_view(&date_key, &inner.data, !inner.undo_stack.is_empty());
         (inner.data.clone(), view)
     };
@@ -463,10 +471,12 @@ pub async fn set_rows_alert_muted(
     row_indices: Vec<usize>,
     muted: bool,
 ) -> Result<DayViewResponse, String> {
+    let _mode = state.team_gate.lock().await;
     validate_date(&date)?;
     let date_key = date.trim().to_string();
     let (latest_opt, view) = {
         let mut inner = state.lock_inner()?;
+        crate::team::require_edit(&inner, false)?;
         let row_count = inner
             .data
             .days
@@ -496,7 +506,7 @@ pub async fn set_rows_alert_muted(
                 touch_day(day, new_rev);
             }
             AppState::bump_revision(&mut inner.data, &device_id);
-            state.persist_data(&mut inner.data)?;
+            state.persist_active(&mut inner)?;
             let view = build_day_view(&date_key, &inner.data, !inner.undo_stack.is_empty());
             (Some(inner.data.clone()), view)
         }
@@ -537,10 +547,12 @@ pub async fn reorder_assignment_row(
     from_index: usize,
     to_index: usize,
 ) -> Result<FleetData, String> {
+    let _mode = state.team_gate.lock().await;
     validate_date(&date)?;
     let date_key = date.trim().to_string();
     let latest = {
         let mut inner = state.lock_inner()?;
+        crate::team::require_edit(&inner, false)?;
         if from_index == to_index {
             return Ok(inner.data.clone());
         }
@@ -561,7 +573,7 @@ pub async fn reorder_assignment_row(
             touch_day(day, new_rev);
         }
         AppState::bump_revision(&mut inner.data, &device_id);
-        state.persist_data(&mut inner.data)?;
+        state.persist_active(&mut inner)?;
         inner.data.clone()
     };
     state.sync_data_to_server(latest.clone()).await;
@@ -599,12 +611,14 @@ pub async fn swap_or_replace(
     source_row_index: Option<usize>,
     allow_exception: bool,
 ) -> Result<SwapOrReplaceResult, String> {
+    let _mode = state.team_gate.lock().await;
     validate_date(&date)?;
     let date_key = date.trim().to_string();
     let normalized_unit = unit_id.trim().to_uppercase();
 
     let result = {
         let mut inner = state.lock_inner()?;
+        crate::team::require_edit(&inner, false)?;
         let Some(day_ref) = inner.data.days.get(&date_key) else {
             return Err(format!("No schedule found for {date_key}."));
         };
@@ -746,7 +760,7 @@ pub async fn swap_or_replace(
         }
 
         AppState::bump_revision(&mut inner.data, &device_id);
-        state.persist_data(&mut inner.data)?;
+        state.persist_active(&mut inner)?;
         let view = build_day_view(&date_key, &inner.data, !inner.undo_stack.is_empty());
         (
             inner.data.clone(),
@@ -808,10 +822,12 @@ pub async fn auto_assign(
     date: String,
     fill_gaps: bool,
 ) -> Result<DayViewResponse, String> {
+    let _mode = state.team_gate.lock().await;
     let parsed_date = validate_date(&date)?;
     let date_key = date.trim().to_string();
     let (latest, view) = {
         let mut inner = state.lock_inner()?;
+        crate::team::require_edit(&inner, false)?;
         let existing = inner
             .data
             .days
@@ -846,7 +862,7 @@ pub async fn auto_assign(
         day.rows = assigned.into_iter().take(existing.len()).collect();
         touch_day(day, new_rev);
         AppState::bump_revision(&mut inner.data, &device_id);
-        state.persist_data(&mut inner.data)?;
+        state.persist_active(&mut inner)?;
         let view = build_day_view(&date_key, &inner.data, !inner.undo_stack.is_empty());
         (inner.data.clone(), view)
     };
@@ -861,11 +877,13 @@ pub async fn parse_and_apply_sheet(
     text: String,
     mode: String,
 ) -> Result<DayViewResponse, String> {
+    let _mode = state.team_gate.lock().await;
     validate_date(&date)?;
     let paste_mode = parse_mode(&mode)?;
     let date_key = date.trim().to_string();
     let (latest, view) = {
         let mut inner = state.lock_inner()?;
+        crate::team::require_edit(&inner, false)?;
         let existing = inner
             .data
             .days
@@ -894,7 +912,7 @@ pub async fn parse_and_apply_sheet(
         day.rows = parsed;
         touch_day(day, new_rev);
         AppState::bump_revision(&mut inner.data, &device_id);
-        state.persist_data(&mut inner.data)?;
+        state.persist_active(&mut inner)?;
         let view = build_day_view(&date_key, &inner.data, !inner.undo_stack.is_empty());
         (inner.data.clone(), view)
     };
@@ -944,6 +962,7 @@ pub async fn import_issues(
     keep_blocked_ids: Option<Vec<String>>,
     pin_blocked_ids: Option<Vec<String>>,
 ) -> Result<ImportIssuesResult, String> {
+    let _mode = state.team_gate.lock().await;
     let pin_blocked: std::collections::HashSet<String> = pin_blocked_ids
         .unwrap_or_default()
         .iter()
@@ -959,6 +978,7 @@ pub async fn import_issues(
     keep_blocked.extend(pin_blocked.iter().cloned());
     let (latest, changes, can_undo) = {
         let mut inner = state.lock_inner()?;
+        crate::team::require_edit(&inner, false)?;
         let (updated_fleet, changes, _, _) = parse_issue_report_detailed(
             &text,
             &inner.data.fleet,
@@ -991,7 +1011,7 @@ pub async fn import_issues(
         inner.data.fleet = fleet;
         inner.data.issues_updated_at = chrono::Utc::now().to_rfc3339();
         AppState::bump_revision(&mut inner.data, &device_id);
-        state.persist_data(&mut inner.data)?;
+        state.persist_active(&mut inner)?;
         (inner.data.clone(), changes, !inner.undo_stack.is_empty())
     };
     state.sync_data_to_server(latest.clone()).await;
@@ -1007,6 +1027,7 @@ pub async fn upsert_truck(
     state: State<'_, AppState>,
     mut truck: Truck,
 ) -> Result<FleetData, String> {
+    let _mode = state.team_gate.lock().await;
     let id = truck.id.trim().to_uppercase();
     if id.is_empty() {
         return Err("Truck ID cannot be empty.".to_string());
@@ -1016,13 +1037,14 @@ pub async fn upsert_truck(
 
     let latest = {
         let mut inner = state.lock_inner()?;
+        crate::team::require_edit(&inner, false)?;
         AppState::push_undo(&mut inner);
         let device_id = inner.identity.device_id().to_string();
         let new_rev = inner.data.revision.saturating_add(1);
         truck.updated_rev = new_rev;
         inner.data.fleet.insert(id, truck);
         AppState::bump_revision(&mut inner.data, &device_id);
-        state.persist_data(&mut inner.data)?;
+        state.persist_active(&mut inner)?;
         inner.data.clone()
     };
     state.sync_data_to_server(latest.clone()).await;
@@ -1034,11 +1056,13 @@ pub async fn bulk_add_trucks(
     state: State<'_, AppState>,
     trucks: Vec<Truck>,
 ) -> Result<FleetData, String> {
+    let _mode = state.team_gate.lock().await;
     if trucks.is_empty() {
         return Err("No trucks provided.".to_string());
     }
     let latest = {
         let mut inner = state.lock_inner()?;
+        crate::team::require_edit(&inner, false)?;
         AppState::push_undo(&mut inner);
         let device_id = inner.identity.device_id().to_string();
         let new_rev = inner.data.revision.saturating_add(1);
@@ -1053,7 +1077,7 @@ pub async fn bulk_add_trucks(
             inner.data.fleet.insert(id, truck);
         }
         AppState::bump_revision(&mut inner.data, &device_id);
-        state.persist_data(&mut inner.data)?;
+        state.persist_active(&mut inner)?;
         inner.data.clone()
     };
     state.sync_data_to_server(latest.clone()).await;
@@ -1067,11 +1091,13 @@ pub async fn bulk_set_truck_status(
     status: TruckStatus,
     note: String,
 ) -> Result<FleetData, String> {
+    let _mode = state.team_gate.lock().await;
     if ids.is_empty() {
         return Err("Select at least one truck.".to_string());
     }
     let latest = {
         let mut inner = state.lock_inner()?;
+        crate::team::require_edit(&inner, false)?;
         AppState::push_undo(&mut inner);
         let device_id = inner.identity.device_id().to_string();
         let new_rev = inner.data.revision.saturating_add(1);
@@ -1084,7 +1110,7 @@ pub async fn bulk_set_truck_status(
             }
         }
         AppState::bump_revision(&mut inner.data, &device_id);
-        state.persist_data(&mut inner.data)?;
+        state.persist_active(&mut inner)?;
         inner.data.clone()
     };
     state.sync_data_to_server(latest.clone()).await;
@@ -1093,9 +1119,11 @@ pub async fn bulk_set_truck_status(
 
 #[tauri::command]
 pub async fn delete_truck(state: State<'_, AppState>, id: String) -> Result<FleetData, String> {
+    let _mode = state.team_gate.lock().await;
     let key = id.trim().to_uppercase();
     let latest = {
         let mut inner = state.lock_inner()?;
+        crate::team::require_edit(&inner, false)?;
         if !inner.data.fleet.contains_key(&key) {
             return Err(format!("Truck '{key}' not found."));
         }
@@ -1103,7 +1131,7 @@ pub async fn delete_truck(state: State<'_, AppState>, id: String) -> Result<Flee
         let device_id = inner.identity.device_id().to_string();
         inner.data.fleet.remove(&key);
         AppState::bump_revision(&mut inner.data, &device_id);
-        state.persist_data(&mut inner.data)?;
+        state.persist_active(&mut inner)?;
         inner.data.clone()
     };
     state.sync_data_to_server(latest.clone()).await;
@@ -1147,15 +1175,17 @@ pub fn copy_spares(state: State<'_, AppState>, date: String) -> Result<String, S
 
 #[tauri::command]
 pub async fn undo(state: State<'_, AppState>) -> Result<LoadStateResponse, String> {
+    let _mode = state.team_gate.lock().await;
     let (latest, can_undo) = {
         let mut inner = state.lock_inner()?;
+        crate::team::require_edit(&inner, false)?;
         let Some(prev) = inner.undo_stack.pop() else {
             return Err("Nothing to undo.".to_string());
         };
         inner.data = prev;
         let device_id = inner.identity.device_id().to_string();
         AppState::bump_revision(&mut inner.data, &device_id);
-        state.persist_data(&mut inner.data)?;
+        state.persist_active(&mut inner)?;
         (inner.data.clone(), !inner.undo_stack.is_empty())
     };
     state.sync_data_to_server(latest.clone()).await;
@@ -1164,18 +1194,23 @@ pub async fn undo(state: State<'_, AppState>) -> Result<LoadStateResponse, Strin
         data_dir: state.data_dir.display().to_string(),
         platform: std::env::consts::OS.to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
-        has_legacy_v05: has_legacy_v05_file(),
+        has_legacy_v05: !state.is_team() && has_legacy_v05_file(),
         can_undo,
     })
 }
 
 #[tauri::command]
 pub fn list_backups(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    if state.is_team() {
+        return Ok(Vec::new());
+    }
     core_list_backups(&state.data_path).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub async fn restore_backup(state: State<'_, AppState>, name: String) -> Result<FleetData, String> {
+    let _mode = state.team_gate.lock().await;
+    crate::team::require_local(&*state.lock_inner()?)?;
     let latest = {
         let mut inner = state.lock_inner()?;
         AppState::push_undo(&mut inner);
@@ -1195,6 +1230,8 @@ pub async fn import_legacy_v05(
     state: State<'_, AppState>,
     json_or_path: Option<String>,
 ) -> Result<FleetData, String> {
+    let _mode = state.team_gate.lock().await;
+    crate::team::require_local(&*state.lock_inner()?)?;
     let raw_json = match json_or_path {
         Some(input) if input.trim_start().starts_with('{') => input,
         Some(path_str) => {
@@ -1278,6 +1315,8 @@ pub async fn sync_start_pairing(
     state: State<'_, AppState>,
     tailscale_hint: Option<String>,
 ) -> Result<PairingOffer, String> {
+    let _mode = state.team_gate.lock().await;
+    crate::team::require_local(&*state.lock_inner()?)?;
     let port = {
         let meta = state.lock_sync_meta()?;
         meta.local_port.unwrap_or(yardshift_sync::DEFAULT_SYNC_PORT)
@@ -1341,6 +1380,8 @@ pub async fn sync_pair_with_offer(
     expected_pubkey_b64: Option<String>,
     confirm_code_6digit: Option<String>,
 ) -> Result<PeerRecord, String> {
+    let _mode = state.team_gate.lock().await;
+    crate::team::require_local(&*state.lock_inner()?)?;
     let expected_pubkey = expected_pubkey_b64
         .as_deref()
         .map(str::trim)
@@ -1451,6 +1492,7 @@ pub async fn sync_all_peers_internal(
     state.refresh_peers_from_server().await;
     let (identity, local_endpoint, targets, initial_data) = {
         let inner = state.lock_inner()?;
+        crate::team::require_local(&inner)?;
         let meta = state.lock_sync_meta()?;
         let targets: Vec<PeerRecord> = match peer_id.map(str::trim).filter(|s| !s.is_empty()) {
             Some(id) => match inner.peers.get(id) {
@@ -1509,6 +1551,8 @@ pub async fn sync_all_peers_internal(
         if summary.changed {
             if !backed_up {
                 // Always save an automatic rolling backup before applying any remote merge.
+                let inner = state.lock_inner()?;
+                crate::team::require_local(&inner)?;
                 state.backup_before_sync(&initial_data)?;
                 backed_up = true;
             }
@@ -1539,6 +1583,7 @@ pub async fn sync_all_peers_internal(
     if any_changed {
         let latest_peers = {
             let mut inner = state.lock_inner()?;
+            crate::team::require_local(&inner)?;
             AppState::push_undo(&mut inner);
             state.persist_data(&mut current_data)?;
             inner.data = current_data.clone();
@@ -1584,13 +1629,17 @@ pub async fn sync_status(state: State<'_, AppState>) -> Result<SyncStatusRespons
     let inner = state.lock_inner()?;
     let meta = state.lock_sync_meta()?;
     Ok(SyncStatusResponse {
-        running: meta.running,
+        running: meta.running && inner.team.is_none(),
         device_id: inner.identity.device_id().to_string(),
         device_name: state.device_name.clone(),
         endpoint_url: meta.endpoint_url.clone(),
         port: meta.local_port,
         tailscale_ip: meta.tailscale_ip.clone(),
-        peers: inner.peers.list(),
+        peers: if inner.team.is_none() {
+            inner.peers.list()
+        } else {
+            Vec::new()
+        },
         last_error: meta.last_error.clone(),
         last_synced_at: meta.last_synced_at.clone(),
     })
@@ -1608,6 +1657,8 @@ pub async fn sync_unpair(
     state: State<'_, AppState>,
     device_id: String,
 ) -> Result<Vec<PeerRecord>, String> {
+    let _mode = state.team_gate.lock().await;
+    crate::team::require_local(&*state.lock_inner()?)?;
     state.refresh_peers_from_server().await;
     let (updated_peers, list) = {
         let mut inner = state.lock_inner()?;
@@ -1623,11 +1674,17 @@ pub async fn sync_unpair(
 
 #[tauri::command]
 pub async fn check_for_updates(app: AppHandle) -> Result<UpdateInfo, String> {
+    if option_env!("YARDSHIFT_TEAM_PILOT").is_some() {
+        return Err("Pilot builds do not use the stable update feed.".into());
+    }
     updater::check_for_updates(&app).await
 }
 
 #[tauri::command]
 pub async fn install_update(app: AppHandle) -> Result<UpdateInstallResult, String> {
+    if option_env!("YARDSHIFT_TEAM_PILOT").is_some() {
+        return Err("Pilot builds do not install stable updates.".into());
+    }
     updater::install_update(&app).await
 }
 

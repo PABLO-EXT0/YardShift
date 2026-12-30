@@ -607,6 +607,11 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
             id="rules-pane-system"
             role="tabpanel"
           >
+            <div class="settings-section" style="padding:12px 0;">
+              <button type="button" class="btn btn-sm" id="rules-team-sync">Team Sync</button>
+              <p class="field-hint">Create or join a private workspace without changing your personal assignments.</p>
+            </div>
+
             <section class="studio-card card">
               <div>
                 <h2 class="card-title">Motion &amp; accessibility</h2>
@@ -1320,6 +1325,9 @@ export function renderRulesView(container: HTMLElement): void {
   let shell = container.querySelector('[data-rules-shell="1"]') as HTMLElement | null;
   if (!shell) {
     shell = mountRulesShell(container);
+    shell.querySelector('#rules-team-sync')?.addEventListener('click', () =>
+      window.dispatchEvent(new Event('yardshift:open-team')),
+    );
     return;
   }
   updateRulesView(shell);

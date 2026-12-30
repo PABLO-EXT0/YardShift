@@ -4,6 +4,7 @@ import './styles/app.css';
 import { isTauriRuntime } from './api';
 import { openCopyFallbackModal, openQrSyncModal, openRowComposerModal } from './components/modals';
 import { icon } from './icons';
+import { hasTeamWorkspace, openTeamSyncModal, refreshTeamStatus } from './components/team';
 import {
   addDaysIso,
   changeDate,
@@ -37,6 +38,7 @@ const appRoot = document.getElementById('app') as HTMLElement;
 appRoot.innerHTML = `
   <div class="app-shell">
     <header class="topbar" id="topbar"></header>
+    <div class="team-status-bar" id="team-status-bar" hidden><span role="status"></span> <button type="button" class="btn btn-sm btn-ghost" id="team-status-open">Team Sync</button></div>
     <main class="main-content" id="view-root"></main>
     <nav class="bottom-nav" id="bottom-nav" aria-label="Primary navigation"></nav>
   </div>
@@ -283,7 +285,10 @@ function renderTopbar(): void {
   });
   topbarEl.querySelector('#tb-today')?.addEventListener('click', () => void changeDate(today));
   topbarEl.querySelector('#tb-tomorrow')?.addEventListener('click', () => void changeDate(tomorrow));
-  topbarEl.querySelector('#tb-qr-sync')?.addEventListener('click', () => openQrSyncModal());
+  topbarEl.querySelector('#tb-qr-sync')?.addEventListener('click', () => {
+    if (hasTeamWorkspace()) openTeamSyncModal();
+    else openQrSyncModal();
+  });
 }
 
 function renderBottomNav(): void {
@@ -436,7 +441,7 @@ window.addEventListener('keydown', (e) => {
       searchEl.select();
     }
   } else if (key === 'n' && !e.shiftKey) {
-    if (state.snapshot) {
+    if (state.snapshot && document.documentElement.dataset.teamAccess !== 'readonly') {
       e.preventDefault();
       openRowComposerModal({ mode: 'add', insertAfterIndex: state.selectedRowIndex });
     }
@@ -450,17 +455,24 @@ window.addEventListener('keydown', (e) => {
 });
 
 // Initial load
+window.addEventListener('yardshift:open-team', openTeamSyncModal);
+document.getElementById('team-status-open')?.addEventListener('click', openTeamSyncModal);
 render();
 void loadBoard(state.date);
 
 if (isTauriRuntime()) {
   void doLoadSyncStatus();
+  void refreshTeamStatus();
   void (async () => {
     const { listen } = await import('@tauri-apps/api/event');
     await listen('yardshift:peers-changed', () => {
       void doLoadSyncStatus();
       showToast('Device paired', 'accent');
       window.dispatchEvent(new CustomEvent('ys:peer-paired'));
+    });
+    await listen('yardshift:team-changed', () => {
+      void refreshTeamStatus();
+      void doLoadSyncStatus();
     });
     await listen('yardshift:data-changed', () => {
       void loadBoard(state.date);

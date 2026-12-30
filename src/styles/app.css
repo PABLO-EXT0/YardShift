@@ -3503,3 +3503,26 @@ input[type="checkbox"]:disabled {
     font-size: 20px;
   }
 }
+
+
+/* No layout changes to the assignment board; this strip appears in team mode only. */
+.team-status-bar:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 2px 20px;
+  font-size: 12px;
+  background: var(--surface);
+  color: var(--mint);
+}
+.team-status-bar[data-team-status="warning"] { color: var(--amber-warn); }
+html[data-team-access="readonly"] :is(
+  #btn-add-row, #btn-paste-sheet, #btn-auto-assign, #btn-undo,
+  #empty-add-row, #empty-paste, #fleet-add-truck, #fleet-empty-add, #fleet-paste-trucks,
+  [data-row-menu], [data-truck-pill], [data-row-drag-handle], .spare-rack
+) {
+  pointer-events: none;
+  opacity: .56;
+}

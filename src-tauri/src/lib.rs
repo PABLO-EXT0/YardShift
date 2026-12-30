@@ -1,6 +1,7 @@
 pub mod commands;
 pub mod ntfy;
 pub mod state;
+pub mod team;
 pub mod updater;
 
 use tauri::{Emitter, Manager};
@@ -152,12 +153,21 @@ pub fn run() {
                 (
                     inner.identity.clone(),
                     inner.peers.clone(),
-                    inner.data.clone(),
+                    if inner.team.is_some() {
+                        if app_state.data_path.exists() {
+                            yardshift_core::load_fleet_data(&app_state.data_path).map_err(std::io::Error::other)?
+                        } else {
+                            yardshift_core::FleetData::empty()
+                        }
+                    } else {
+                        inner.data.clone()
+                    },
                 )
             };
 
             let app_handle = app.handle().clone();
             app.manage(app_state);
+            team::start_sync_loop(app.handle().clone());
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             {
@@ -227,7 +237,7 @@ pub fn run() {
                                 let m = data_app.state::<AppState>();
                                 let changed = match m.lock_inner() {
                                     Ok(mut inner) => {
-                                        if latest.revision > inner.data.revision {
+                                        if inner.team.is_none() && latest.revision > inner.data.revision {
                                             let mut data = latest;
                                             let _ = m.persist_data(&mut data);
                                             let rev = data.revision;
@@ -374,6 +384,17 @@ pub fn run() {
             commands::check_for_updates,
             commands::install_update,
             commands::test_ntfy_notification,
+            team::team_status,
+            team::team_create,
+            team::team_join,
+            team::team_refresh,
+            team::team_members,
+            team::team_history,
+            team::team_invite,
+            team::team_revoke,
+            team::team_use_server,
+            team::team_export_draft,
+            team::team_leave,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
