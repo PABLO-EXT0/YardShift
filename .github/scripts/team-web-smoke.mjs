@@ -172,6 +172,35 @@ try {
   assert.equal(secondDevice.session.member.id, dispatch.session.member.id, "Same person's code must identify the same account on a second device.");
   assert.notEqual(secondDevice.session.member.device, dispatch.session.member.device, 'Each device session should record its own device label.');
 
+  const defaultNotifications = await sameOriginJson(dispatch.page, '/web/notifications');
+  assert.equal(defaultNotifications.status, 200);
+  assert.equal(defaultNotifications.body.preferences.enabled, false);
+  assert.equal(defaultNotifications.body.preferences.topic, '');
+  const fixtureTopic = 'ci-fixture-topic-' + randomBytes(8).toString('hex');
+  await dispatch.page.locator('[data-nav-view="rules"]').click();
+  await dispatch.page.getByRole('tab', { name: 'Phone Alerts (ntfy)' }).click();
+  const phoneForm = dispatch.page.locator('#web-ntfy-form');
+  await phoneForm.locator('[name="topic"]').fill(fixtureTopic);
+  await phoneForm.locator('[name="lead_minutes"]').fill('30');
+  await phoneForm.getByRole('button', { name: 'Save settings' }).click();
+  await phoneForm.getByText('Phone alert settings saved.', { exact: true }).waitFor();
+  const sameAccountNotifications = await sameOriginJson(secondDevice.page, '/web/notifications');
+  assert.equal(sameAccountNotifications.body.preferences.topic, fixtureTopic);
+  assert.equal(sameAccountNotifications.body.preferences.lead_minutes, 30);
+  assert.equal(sameAccountNotifications.body.preferences.enabled, false, 'CI must never enable real outbound alerts.');
+  const otherAccountNotifications = await sameOriginJson(owner, '/web/notifications');
+  assert.equal(otherAccountNotifications.body.preferences.topic, '', 'Another account cannot read a private topic.');
+  const suppliedDestination = await sameOriginJson(dispatch.page, '/web/notifications', 'PUT', {
+    ...sameAccountNotifications.body.preferences,
+    endpoint: 'https://ntfy.invalid',
+  });
+  assert.equal(suppliedDestination.status, 422, 'Browser cannot set the operator-controlled destination.');
+  const signedOut = await browser.newContext({ ignoreHTTPSErrors: true });
+  const guest = await signedOut.newPage();
+  await guest.goto(`${origin}/`);
+  assert.equal((await sameOriginJson(guest, '/web/notifications')).status, 401);
+  await signedOut.close();
+
   const date = new Date().toISOString().slice(0, 10);
   const before = await sameOriginJson(dispatch.page, `/web/board/${date}`);
   assert.equal(before.status, 200);
@@ -182,6 +211,7 @@ try {
   assert.equal(mutation.status, 200, 'Dispatcher must be able to change the board.');
   const shared = await sameOriginJson(secondDevice.page, `/web/board/${date}`);
   assert.equal(shared.status, 200);
+  assert.ok(!JSON.stringify(shared.body).includes(fixtureTopic), 'Shared board must never contain a personal topic.');
   assert.ok(shared.body.rows.some(row => row.name === 'Fictional CI Driver'), 'A second device must fetch the saved mutation.');
   assert.equal(shared.body.data.updated_by, dispatch.session.member.id, 'Saved attribution must come from the authenticated account, not a client-supplied username.');
 
@@ -190,6 +220,7 @@ try {
   assert.equal(viewer.session.member.role, 'viewer');
   const viewerBoard = await sameOriginJson(viewer.page, `/web/board/${date}`);
   assert.equal(viewerBoard.status, 200, 'Viewer should be able to read the board.');
+  assert.equal((await sameOriginJson(viewer.page, '/web/notifications')).body.preferences.topic, '', 'Viewer can manage personal notifications, never someone else’s.');
   const denied = await sameOriginJson(viewer.page, '/web/action', 'POST', {
     date, revision: viewerBoard.body.data.revision, kind: 'add_assignment_row', row: { name: 'Should Not Persist', truck: '' },
   });
@@ -200,7 +231,7 @@ try {
   const audit = await sameOriginJson(owner, '/web/audit');
   assert.equal(audit.status, 200);
   const auditText = JSON.stringify(audit.body);
-  for (const secret of [setupCode, issuedCode, dispatcherCode, viewerCode]) {
+  for (const secret of [setupCode, issuedCode, dispatcherCode, viewerCode, fixtureTopic]) {
     assert.ok(!auditText.includes(secret), 'Audit output must not leak setup/access codes.');
   }
   for (const context of [ownerContext, dispatchContext, secondDeviceContext, viewerContext]) {

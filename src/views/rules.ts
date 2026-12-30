@@ -1,4 +1,5 @@
 import { isTeamWeb } from '../team-web-api';
+import { mountWebPhoneAlerts, webPhoneAlertsHtml } from '../components/web-phone-alerts';
 // Configurable Dispatch Rules, Preferences, Backups, Legacy Import & Updater view.
 // Persistent shell with instant auto-save and sticky Live Board Reaction preview on Alerts tab.
 
@@ -420,7 +421,7 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
       label: 'Driver Rules',
       countHtml: `<span class="rules-subnav-count tabular" id="rules-tab-count-drivers"${initialDriverRulesCount > 0 ? '' : ' hidden'}>${initialDriverRulesCount}</span>`,
     },
-    ...(!isTeamWeb() ? [{ id: 'ntfy' as const, label: 'Phone Alerts (ntfy)' }] : []),
+    { id: 'ntfy', label: 'Phone Alerts (ntfy)' },
     { id: 'system', label: isTeamWeb() ? 'Workspace' : 'Updates & Backups' },
   ];
 
@@ -548,7 +549,7 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
             id="rules-pane-ntfy"
             role="tabpanel"
           >
-            <section class="studio-card card" id="ntfy-card">
+            ${isTeamWeb() ? webPhoneAlertsHtml() : `<section class="studio-card card" id="ntfy-card">
               <div>
                 <h2 class="card-title">Phone arrival alerts (ntfy)</h2>
                 <p class="card-desc">Get a phone alert when a driver is due to arrive.</p>
@@ -601,7 +602,7 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
               <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
                 <button type="button" class="btn" id="btn-ntfy-test">Send test alert</button>
               </div>
-            </section>
+            </section>`}
           </div>
 
           <div
@@ -747,6 +748,10 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
   const attentionCountEl = shell.querySelector('#live-attention-count');
   const form = shell.querySelector('#rules-form') as HTMLFormElement;
 
+  const webNtfy = shell.querySelector<HTMLFormElement>('#web-ntfy-form');
+  const loadWebAlerts = webNtfy && mountWebPhoneAlerts(webNtfy);
+  if (activeRulesTab === 'ntfy') void loadWebAlerts?.();
+
   // Sub-nav switching (all panes stay mounted, toggle is-single-col for full width on non-alert tabs)
   subnav.addEventListener('click', (e) => {
     const btn = (e.target as HTMLElement).closest('[data-rules-tab]') as HTMLButtonElement | null;
@@ -754,6 +759,7 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
     const nextTab = btn.dataset.rulesTab as RulesTabId | undefined;
     if (!nextTab) return;
     activeRulesTab = nextTab;
+    if (nextTab === 'ntfy') void loadWebAlerts?.();
     subnav.querySelectorAll<HTMLButtonElement>('[data-rules-tab]').forEach((b) => {
       const selected = b.dataset.rulesTab === nextTab;
       b.classList.toggle('is-active', selected);
@@ -998,7 +1004,7 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
       reuse_hour_pairs: cur.reuse_hour_pairs,
       retention_days: cur.retention_days,
       driver_rules: readDriverRules(),
-      ...readNtfy(),
+      ...(!isTeamWeb() ? readNtfy() : {}),
       ...readAlertSettings(),
       ...override,
     };
@@ -1185,13 +1191,13 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
   });
 
   // Phone alerts (ntfy) auto-save + test button
-  const ntfyCard = shell.querySelector('#ntfy-card') as HTMLElement;
-  ntfyCard.addEventListener('input', (e) => {
+  const ntfyCard = shell.querySelector('#ntfy-card');
+  ntfyCard?.addEventListener('input', (e) => {
     const target = e.target as HTMLInputElement;
     if (target.type === 'checkbox' || target.tagName === 'SELECT') return;
     scheduleAutoSave(300);
   });
-  ntfyCard.addEventListener('change', (e) => {
+  ntfyCard?.addEventListener('change', (e) => {
     const target = e.target as HTMLElement;
     if ((target as HTMLInputElement).type === 'checkbox' || target.tagName === 'SELECT') {
       scheduleAutoSave(0);
