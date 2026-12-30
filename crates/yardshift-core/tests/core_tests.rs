@@ -32,6 +32,40 @@ fn empty_state_has_no_trucks_or_days_and_generic_defaults() {
     assert_eq!(data.settings.retention_days, 14);
     assert!(data.settings.preferred_priority_tag_or_prefix.is_empty());
     assert!(data.settings.driver_rules.is_empty());
+    assert!(data.driver_names.is_empty());
+}
+
+#[test]
+fn driver_directory_survives_history_retention_and_deduplicates_names() {
+    let mut data = FleetData::empty();
+    data.days.insert(
+        "2026-01-01".into(),
+        DaySchedule {
+            rows: vec![
+                AssignmentRow {
+                    name: "Fixture Alex".into(),
+                    ..Default::default()
+                },
+                AssignmentRow {
+                    name: "fixture  alex".into(),
+                    ..Default::default()
+                },
+                AssignmentRow {
+                    name: "Fixture Alexis".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    let today = NaiveDate::from_ymd_opt(2026, 12, 26).unwrap();
+    assert!(trim_days(&mut data, today));
+    assert!(data.days.is_empty());
+    assert_eq!(data.driver_names, vec!["Fixture Alex", "Fixture Alexis"]);
+    let saved = serde_json::to_string(&data).unwrap();
+    let mut restored: FleetData = serde_json::from_str(&saved).unwrap();
+    assert!(!trim_days(&mut restored, today));
+    assert_eq!(restored.driver_names, data.driver_names);
 }
 
 #[test]
