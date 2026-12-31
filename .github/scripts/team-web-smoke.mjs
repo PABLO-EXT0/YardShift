@@ -380,6 +380,31 @@ try {
   for (const secret of [setupCode, issuedCode, dispatcherCode, viewerCode, fixtureTopic]) {
     assert.ok(!auditText.includes(secret), 'Audit output must not leak setup/access codes.');
   }
+
+  const auditBeforeClear = await sameOriginJson(owner, '/web/audit');
+  assert.ok(auditBeforeClear.body.length > 1, 'Fixture should have audit history to clear.');
+  const boardBeforeClear = await sameOriginJson(owner, `/web/board/${date}`);
+  const accountsBeforeClear = await sameOriginJson(owner, '/web/admin');
+  const deniedAuditClear = await sameOriginJson(dispatch.page, '/web/audit', 'DELETE');
+  assert.equal(deniedAuditClear.status, 403, 'Editors must not clear workspace audit history.');
+  assert.deepEqual((await sameOriginJson(owner, '/web/audit')).body, auditBeforeClear.body, 'A denied editor clear must leave the audit log intact.');
+  assert.equal(await owner.locator('#web-clear-audit').count(), 1, 'Only the owner UI should show the clear-log control.');
+  await owner.locator('#web-audit-details summary').click();
+  owner.once('dialog', dialog => dialog.dismiss());
+  await owner.locator('#web-clear-audit').click();
+  assert.deepEqual((await sameOriginJson(owner, '/web/audit')).body, auditBeforeClear.body, 'Canceling confirmation must make no changes.');
+  owner.once('dialog', dialog => dialog.accept());
+  await owner.locator('#web-clear-audit').click();
+  await owner.waitForFunction(() => document.querySelector('#web-audit-list')?.textContent?.includes('Audit log cleared.'));
+  const clearedAudit = await sameOriginJson(owner, '/web/audit');
+  assert.equal(clearedAudit.status, 200);
+  assert.equal(clearedAudit.body.length, 1, 'Clear removes old visible audit entries and keeps only its confirmation marker.');
+  assert.equal(clearedAudit.body[0].summary, 'Audit log cleared.');
+  assert.deepEqual((await sameOriginJson(owner, `/web/board/${date}`)).body, boardBeforeClear.body, 'Clearing audit history must not change board data or revision.');
+  assert.deepEqual((await sameOriginJson(owner, '/web/admin')).body, accountsBeforeClear.body, 'Clearing audit history must not change team accounts.');
+  await owner.reload();
+  assert.equal((await sameOriginJson(owner, '/web/audit')).body.length, 1, 'Owner clear must persist across reload.');
+  assert.equal(await dispatch.page.locator('#web-clear-audit').count(), 0, 'Dispatcher UI must not expose the owner-only control.');
   for (const context of [ownerContext, dispatchContext, secondDeviceContext, viewerContext]) {
     const state = await context.storageState();
     const persistent = JSON.stringify(state.origins ?? []);
@@ -419,7 +444,7 @@ try {
   await fresh.page.locator('#team-web-auth').waitFor({ state: 'visible' });
   const afterLogout = await sameOriginJson(fresh.page, '/web/session');
   assert.equal(afterLogout.body.member, null, 'Logout must remove the browser session.');
-  console.log('Browser smoke passed: owner setup, shared dispatcher sessions, board write/read, viewer denial, audit secrecy, code rotation/revocation, and logout.');
+  console.log('Browser smoke passed: owner setup, shared dispatcher sessions, board write/read, viewer denial, owner-only confirmed audit clearing, audit secrecy, code rotation/revocation, and logout.');
 } finally {
   await browser?.close().catch(() => {});
   if (proxy?.listening) await new Promise(resolvePromise => proxy.close(resolvePromise));
