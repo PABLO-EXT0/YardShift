@@ -173,8 +173,8 @@ try {
   assert.notEqual(dispatcherCode, viewerCode, 'Different people must receive different codes.');
   assert.ok(dispatcherId && viewerId, 'Admin must return member IDs for revoke/rotate actions.');
 
-  async function login(context, credential, device, newPassword = null) {
-    await context.setExtraHTTPHeaders({ 'x-real-ip': `fixture-${device}` });
+  async function login(context, credential, device, newPassword = null, source = `fixture-${device}`) {
+    await context.setExtraHTTPHeaders({ 'x-real-ip': source });
     const page = await context.newPage();
     await page.goto(`${origin}/`, { waitUntil: 'domcontentloaded' });
     await page.locator('#web-auth-mode').selectOption('login');
@@ -295,6 +295,9 @@ try {
   });
   assert.equal(imported.status, 200, 'Owner must be able to import fixture data into an empty workspace.');
   assert.equal(Object.keys(imported.body.data.fleet).length, 2);
+  assert.deepEqual(imported.body.data.settings, emptyBoard.body.data.settings, 'Importing fleet and rows must not replace the recovery account’s web preferences or previously saved driver rules.');
+  assert.equal(imported.body.preferences_revision, emptyBoard.body.preferences_revision);
+  assert.equal((await preferenceBoard(dispatch.page)).body.data.settings.preferred_priority_tag_or_prefix, 'FIXTURE-DISPATCH');
   const nonEmptyPreview = await sameOriginJson(owner, '/web/read', 'POST', {
     kind: 'preview_initial_import', json: initialImportFixture,
   });
@@ -480,6 +483,8 @@ try {
     assert.ok(!auditText.includes(secret), 'Audit output must not leak setup/access codes.');
   }
 
+  await owner.locator('#web-team-close').click();
+  await owner.getByRole('button', { name: 'Team admin', exact: true }).click();
   const auditBeforeClear = await sameOriginJson(owner, '/web/audit');
   assert.ok(auditBeforeClear.body.length > 2, 'Fixture should have audit history to select from.');
   const boardBeforeClear = await sameOriginJson(owner, `/web/board/${date}`);
@@ -571,6 +576,8 @@ try {
   assert.equal(weak.status, 422, 'Obvious common passwords must be rejected without a composition rule.');
   const duplicate = await sameOriginJson(duplicatePage, '/web/password', 'POST', { password: recoveredAgain.password, confirm: recoveredAgain.password });
   assert.equal(duplicate.status, 409, 'Two team accounts must not share the same password.');
+  const codeCollision = await sameOriginJson(duplicatePage, '/web/password', 'POST', { password: viewerCode, confirm: viewerCode });
+  assert.equal(codeCollision.status, 409, 'An active recovery code must not shadow a chosen password.');
   const viewerUniquePassword = 'Fixture-viewer-reset-password';
   await duplicatePage.locator('#web-new-password').fill(viewerUniquePassword);
   await duplicatePage.locator('#web-confirm-password').fill(viewerUniquePassword);
@@ -634,6 +641,46 @@ try {
   await recoveredAgain.page.locator('#team-web-auth').waitFor({ state: 'visible' });
   const afterLogout = await sameOriginJson(recoveredAgain.page, '/web/session');
   assert.equal(afterLogout.body.member, null, 'Logout must remove the browser session.');
+  // All five people can complete onboarding from a shared office NAT. Invalid
+  // setup attempts and fake challenge cookies must not consume that budget.
+  const sharedIp = '192.0.2.55';
+  const invalidContext = await browser.newContext({ ignoreHTTPSErrors: true });
+  const invalidPage = await invalidContext.newPage();
+  await invalidPage.goto(`${origin}/`, { waitUntil: 'domcontentloaded' });
+  let setupLimited = false;
+  for (let source = 0; source < 3; source++) {
+    await invalidContext.setExtraHTTPHeaders({ 'x-real-ip': `192.0.2.${55 + source}` });
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const badSetup = await sameOriginJson(invalidPage, '/web/recover', 'POST', {
+        code: 'invalid-fixture-setup-code', device: 'synthetic-unauthenticated',
+      });
+      assert.ok([401, 429].includes(badSetup.status));
+      setupLimited ||= badSetup.status === 429;
+    }
+  }
+  assert.ok(setupLimited, 'Setup-secret guesses must be bounded independently.');
+  await invalidContext.setExtraHTTPHeaders({ 'x-real-ip': sharedIp });
+  await invalidContext.addCookies([{
+    name: '__Host-yardshift-reset', value: randomBytes(32).toString('base64url'),
+    url: origin, secure: true, httpOnly: true, sameSite: 'Strict',
+  }]);
+  for (let attempt = 0; attempt < 9; attempt++) {
+    assert.equal((await sameOriginJson(invalidPage, '/web/password', 'POST', {
+      password: 'Invalid-challenge-fixture', confirm: 'Invalid-challenge-fixture',
+    })).status, 401, 'Invalid challenges must not spend legitimate reset attempts.');
+  }
+  await invalidContext.close();
+  for (let index = 1; index <= 5; index++) {
+    const invited = await sameOriginJson(owner, '/web/admin', 'POST', {
+      name: `Office NAT Fixture ${index}`, role: 'dispatcher',
+    });
+    assert.equal(invited.status, 200);
+    const teammate = await browser.newContext({ ignoreHTTPSErrors: true });
+    const joined = await login(teammate, invited.body.code, `shared-office-${index}`, null, sharedIp);
+    assert.equal(joined.session.member.id, invited.body.member.id);
+    await teammate.close();
+  }
+
   console.log('Browser smoke passed: invite-to-password setup, password login on second device, reusable recovery/reset/session revocation, duplicate-password rejection, disabled recovery, per-IP throttling, scoped team administration, common audit history, owner-only selective deletion, audit secrecy, and logout.');
 } finally {
   await browser?.close().catch(() => {});

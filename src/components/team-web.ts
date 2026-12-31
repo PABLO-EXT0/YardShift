@@ -175,7 +175,7 @@ function showPasswordPrompt(form: HTMLFormElement, result: WebPasswordPrompt): v
     try { showBoard(await webRequest<WebSession>('password', 'POST', { password, confirm })); }
     catch (error) {
       notice.textContent = (error as { status?: number })?.status === 409
-        ? 'Pick a password no one else in this workspace uses.'
+        ? 'Pick a different password. It cannot match an active recovery code or another account’s password.'
         : errText(error);
       button.disabled = false;
     }

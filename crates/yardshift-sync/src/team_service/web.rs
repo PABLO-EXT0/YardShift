@@ -23,6 +23,8 @@ const AUTH_WINDOW_SECS: u64 = 15 * 60;
 const AUTH_ATTEMPTS_PER_IP: u8 = 8;
 const AUTH_ATTEMPTS_GLOBAL: u8 = 32;
 const RECOVERY_ATTEMPTS_GLOBAL: u8 = 24;
+const RESET_ATTEMPTS_GLOBAL: u8 = 24;
+const SETUP_ATTEMPTS_GLOBAL: u8 = 16;
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Accounts {
     users: BTreeMap<String, Account>,
@@ -88,12 +90,28 @@ struct WebState {
     kdf: Arc<tokio::sync::Semaphore>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum AuthBucket {
+    Password,
+    Recovery,
+    Reset,
+    Setup,
+}
+
+impl AuthBucket {
+    fn global_limit(self) -> u8 {
+        match self {
+            Self::Password => AUTH_ATTEMPTS_GLOBAL,
+            Self::Recovery => RECOVERY_ATTEMPTS_GLOBAL,
+            Self::Reset => RESET_ATTEMPTS_GLOBAL,
+            Self::Setup => SETUP_ATTEMPTS_GLOBAL,
+        }
+    }
+}
+
 struct Throttle {
-    auth: BTreeMap<String, (std::time::Instant, u8)>,
-    auth_global_start: std::time::Instant,
-    auth_global_requests: u8,
-    recovery_global_start: std::time::Instant,
-    recovery_global_requests: u8,
+    per_ip: BTreeMap<(AuthBucket, String), (std::time::Instant, u8)>,
+    global: BTreeMap<AuthBucket, (std::time::Instant, u8)>,
 }
 
 pub fn router(service: TeamService, dist: PathBuf, origin: String) -> io::Result<Router> {
@@ -118,11 +136,8 @@ pub fn router(service: TeamService, dist: PathBuf, origin: String) -> io::Result
         dist: Arc::new(dist),
         origin: Arc::new(origin),
         throttle: Arc::new(Mutex::new(Throttle {
-            auth: BTreeMap::new(),
-            auth_global_start: std::time::Instant::now(),
-            auth_global_requests: 0,
-            recovery_global_start: std::time::Instant::now(),
-            recovery_global_requests: 0,
+            per_ip: BTreeMap::new(),
+            global: BTreeMap::new(),
         })),
     };
     Ok(Router::new()
@@ -345,58 +360,32 @@ fn source_ip(headers: &HeaderMap) -> String {
 async fn limit_bucket(
     state: &WebState,
     headers: &HeaderMap,
-    bucket_name: &str,
-    global_recovery: bool,
+    bucket: AuthBucket,
 ) -> Result<(), ApiError> {
-    let ip_key = format!("{bucket_name}:{}", source_ip(headers));
+    let source = (bucket, source_ip(headers));
     let mut throttle = state.throttle.lock().await;
     let now = std::time::Instant::now();
-    let global_exceeded = if global_recovery {
-        if now.duration_since(throttle.recovery_global_start).as_secs() >= AUTH_WINDOW_SECS {
-            throttle.recovery_global_start = now;
-            throttle.recovery_global_requests = 0;
-        }
-        throttle.recovery_global_requests >= RECOVERY_ATTEMPTS_GLOBAL
-    } else {
-        if now.duration_since(throttle.auth_global_start).as_secs() >= AUTH_WINDOW_SECS {
-            throttle.auth_global_start = now;
-            throttle.auth_global_requests = 0;
-        }
-        throttle.auth_global_requests >= AUTH_ATTEMPTS_GLOBAL
-    };
-    throttle
-        .auth
-        .retain(|_, (start, _)| now.duration_since(*start).as_secs() < AUTH_WINDOW_SECS);
-    if global_exceeded {
-        return Err(ApiError(StatusCode::TOO_MANY_REQUESTS));
-    }
+    let inside_window = |start| now.duration_since(start).as_secs() < AUTH_WINDOW_SECS;
+    throttle.global.retain(|_, (start, _)| inside_window(*start));
+    throttle.per_ip.retain(|_, (start, _)| inside_window(*start));
+
     if throttle
-        .auth
-        .get(&ip_key)
-        .is_some_and(|(_, attempts)| *attempts >= AUTH_ATTEMPTS_PER_IP)
+        .global
+        .get(&bucket)
+        .is_some_and(|(_, attempts)| *attempts >= bucket.global_limit())
+        || throttle
+            .per_ip
+            .get(&source)
+            .is_some_and(|(_, attempts)| *attempts >= AUTH_ATTEMPTS_PER_IP)
     {
         return Err(ApiError(StatusCode::TOO_MANY_REQUESTS));
     }
-    if throttle.auth.len() >= 1024 && !throttle.auth.contains_key(&ip_key) {
-        // Bound memory use without accidentally blocking an already tracked source.
+    if throttle.per_ip.len() >= 1024 && !throttle.per_ip.contains_key(&source) {
         return Err(ApiError(StatusCode::TOO_MANY_REQUESTS));
     }
-    if global_recovery {
-        throttle.recovery_global_requests += 1;
-    } else {
-        throttle.auth_global_requests += 1;
-    }
-    let entry = throttle.auth.entry(ip_key).or_insert((now, 0));
-    entry.1 += 1;
+    throttle.global.entry(bucket).or_insert((now, 0)).1 += 1;
+    throttle.per_ip.entry(source).or_insert((now, 0)).1 += 1;
     Ok(())
-}
-
-async fn limit_auth(state: &WebState, headers: &HeaderMap) -> Result<(), ApiError> {
-    limit_bucket(state, headers, "password", false).await
-}
-
-async fn limit_recovery(state: &WebState, headers: &HeaderMap) -> Result<(), ApiError> {
-    limit_bucket(state, headers, "recovery", true).await
 }
 
 async fn password_hash(
@@ -558,7 +547,7 @@ async fn login(
         })
     };
     if let Some(id) = recovery_id {
-        limit_recovery(&state, &headers).await?;
+        limit_bucket(&state, &headers, AuthBucket::Recovery).await?;
         let mut store = state.service.workspace.lock().await;
         let mut next = store.as_ref().ok_or_else(ApiError::unauthorized)?.clone();
         // Rotation, deactivation, or revocation may have completed while rate
@@ -575,7 +564,7 @@ async fn login(
         return prompt_response(&state, &mut store, next, &id, challenge, None);
     }
 
-    limit_auth(&state, &headers).await?;
+    limit_bucket(&state, &headers, AuthBucket::Password).await?;
 
     // Username-free lookup uses a workspace-keyed, memory-hard deterministic index;
     // the actual credential is stored only as a salted per-account Argon2id hash.
@@ -651,7 +640,17 @@ async fn set_password(
 ) -> Result<Response, ApiError> {
     same_origin(&state, &headers)?;
     let challenge = challenge_key(&headers)?;
-    limit_recovery(&state, &headers).await?;
+    // Random or expired challenge cookies must not consume the credentialed
+    // reset budget. Recheck under the save lock after the password work.
+    {
+        let store = state.service.workspace.lock().await;
+        store
+            .as_ref()
+            .and_then(|workspace| workspace.web.password_challenges.get(&challenge))
+            .filter(|item| item.expires_at > Utc::now())
+            .ok_or_else(ApiError::unauthorized)?;
+    }
+    limit_bucket(&state, &headers, AuthBucket::Reset).await?;
     if request.password.chars().count() < PASSWORD_MIN
         || request.password.chars().count() > PASSWORD_MAX
         || request.password != request.confirm
@@ -687,6 +686,7 @@ async fn set_password(
         };
         (id, device, index_salt)
     };
+    let candidate_digest = digest(&request.password);
     let (hashed, lookup) = tokio::try_join!(
         password_hash(
             &state,
@@ -701,11 +701,12 @@ async fn set_password(
         return Err(ApiError::unauthorized());
     }
     if next.web.users.iter().any(|(other_id, account)| {
-        other_id != &id
-            && account
-                .password_lookup
-                .as_ref()
-                .is_some_and(|old| bool::from(old.as_bytes().ct_eq(lookup.as_bytes())))
+        recovery_matches(account, &candidate_digest)
+            || (other_id != &id
+                && account
+                    .password_lookup
+                    .as_ref()
+                    .is_some_and(|old| bool::from(old.as_bytes().ct_eq(lookup.as_bytes()))))
     }) {
         return Err(ApiError::conflict());
     }
@@ -764,7 +765,7 @@ async fn enroll(
     Json(request): Json<Enroll>,
 ) -> Result<Response, ApiError> {
     same_origin(&state, &headers)?;
-    limit_recovery(&state, &headers).await?;
+    limit_bucket(&state, &headers, AuthBucket::Setup).await?;
     verify_setup(&state, &request.code)?;
     let device = label(&request.device)?;
     let mut store = state.service.workspace.lock().await;
@@ -833,7 +834,7 @@ async fn recover(
     Json(request): Json<Login>,
 ) -> Result<Response, ApiError> {
     same_origin(&state, &headers)?;
-    limit_recovery(&state, &headers).await?;
+    limit_bucket(&state, &headers, AuthBucket::Setup).await?;
     verify_setup(&state, &request.code)?;
     let device = label(&request.device)?;
     let mut store = state.service.workspace.lock().await;

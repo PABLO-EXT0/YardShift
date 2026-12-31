@@ -261,10 +261,11 @@ async fn action(
         // their resulting board/fleet edits become part of the shared store.
         let mut effective_data = preferences::data_for(&workspace, &id);
         let result = apply(&mut effective_data, &key, date, rev, request.op)?;
-        if imported {
-            personal_changed = preferences::update(&mut workspace, &id, &effective_data.settings);
-        } else {
-            effective_data.settings.clone_from(&original.settings);
+        let imported_driver_rules =
+            imported.then(|| std::mem::take(&mut effective_data.settings.driver_rules));
+        effective_data.settings.clone_from(&original.settings);
+        if let Some(rules) = imported_driver_rules {
+            effective_data.settings.driver_rules = rules;
         }
         workspace.snapshot.data = effective_data;
         result
@@ -661,7 +662,15 @@ fn parse_initial(existing: &FleetData, raw: &str) -> Result<FleetData, String> {
         import_legacy_v05_json(raw)
             .map_err(|_| "The legacy YardShift fleet format is invalid.".to_owned())?
     };
-    next.settings.retention_days = existing.settings.retention_days;
+    // Import records and shared driver rules, not the desktop operator's
+    // private settings. Prefer rules already saved in this workspace.
+    let imported_rules = std::mem::take(&mut next.settings.driver_rules);
+    next.settings.clone_from(&existing.settings);
+    for rule in imported_rules {
+        if next.settings.find_driver_rule(&rule.driver_name).is_none() {
+            next.settings.driver_rules.push(rule);
+        }
+    }
     normalize(&mut next)
         .map_err(|_| "The file has an unsupported schema or assignment date.".to_owned())?;
     if next.fleet.is_empty() && next.days.values().all(|d| d.rows.is_empty()) {
@@ -788,6 +797,59 @@ mod tests {
         assert_eq!(result.days.len(), 1);
         assert_eq!(result.days[&today].rows[0].name, "New fixture");
         assert!(ensure_empty(&result).is_err());
+    }
+
+    #[test]
+    fn initial_import_preserves_workspace_settings_and_merges_driver_rules() {
+        let mut existing = FleetData::default();
+        existing.settings.sleeper_reserve_count = 7;
+        existing.settings.retention_days = 365;
+        let existing_rule = yardshift_core::DriverRule {
+            driver_name: "Existing Driver".into(),
+            preferred_unit: Some("WEB-1".into()),
+            ..Default::default()
+        };
+        existing.settings.driver_rules.push(existing_rule);
+        let mut desktop = parse_initial(
+            &FleetData::default(),
+            r#"{"fleet":{"FIXTURE-2":{"status":"active","make":"Fixture"}}}"#,
+        )
+        .unwrap();
+        desktop.settings.sleeper_reserve_count = 1;
+        desktop.settings.ntfy_enabled = true;
+        desktop.settings.ntfy_topic = "private-desktop-fixture".into();
+        desktop.settings.driver_rules = vec![
+            yardshift_core::DriverRule {
+                driver_name: " existing driver ".into(),
+                preferred_unit: Some("DESKTOP-1".into()),
+                ..Default::default()
+            },
+            yardshift_core::DriverRule {
+                driver_name: "Imported Driver".into(),
+                preferred_unit: Some("FIXTURE-2".into()),
+                ..Default::default()
+            },
+        ];
+        let result = parse_initial(&existing, &serde_json::to_string(&desktop).unwrap()).unwrap();
+        assert_eq!(result.settings.sleeper_reserve_count, 7);
+        assert_eq!(result.settings.retention_days, 365);
+        assert!(!result.settings.ntfy_enabled && result.settings.ntfy_topic.is_empty());
+        assert_eq!(result.settings.driver_rules.len(), 2);
+        assert_eq!(
+            result
+                .settings
+                .find_driver_rule("existing driver")
+                .unwrap()
+                .preferred_unit
+                .as_deref(),
+            Some("WEB-1")
+        );
+        let imported_driver_present = result
+            .driver_names
+            .iter()
+            .any(|name| name == "Imported Driver");
+        assert!(imported_driver_present);
+        assert!(result.fleet.contains_key("FIXTURE-2"));
     }
 
     #[test]
