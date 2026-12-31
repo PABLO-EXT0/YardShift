@@ -395,11 +395,10 @@ try {
   assert.deepEqual((await sameOriginJson(owner, '/web/audit')).body, auditBeforeClear.body, 'Canceling confirmation must make no changes.');
   owner.once('dialog', dialog => dialog.accept());
   await owner.locator('#web-clear-audit').click();
-  await owner.waitForFunction(() => document.querySelector('#web-audit-list')?.textContent?.includes('Audit log cleared.'));
+  await owner.getByText('Activity log cleared. Workspace data was not changed.', { exact: true }).waitFor();
   const clearedAudit = await sameOriginJson(owner, '/web/audit');
   assert.equal(clearedAudit.status, 200);
-  assert.equal(clearedAudit.body.length, 1, 'Clear removes old visible audit entries and keeps only its confirmation marker.');
-  assert.equal(clearedAudit.body[0].summary, 'Audit log cleared.');
+  assert.deepEqual(clearedAudit.body, [], 'Clear removes all visible workspace audit entries without exposing the owner as a new entry.');
   assert.deepEqual((await sameOriginJson(owner, `/web/board/${date}`)).body, boardBeforeClear.body, 'Clearing audit history must not change board data or revision.');
   assert.deepEqual((await sameOriginJson(owner, '/web/admin')).body, accountsBeforeClear.body, 'Clearing audit history must not change team accounts.');
   await owner.reload();
