@@ -662,7 +662,6 @@ async fn clear_web_audit(
     let mut next = store.as_ref().ok_or_else(ApiError::unauthorized)?.clone();
     let actor = owner_web(&next, &headers)?;
     next.audit.clear();
-    record(&mut next, &actor, "Audit log cleared".into(), String::new());
     state.service.save(&next)?;
     *store = Some(next);
     Ok(StatusCode::NO_CONTENT)
