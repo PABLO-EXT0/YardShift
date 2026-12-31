@@ -524,7 +524,7 @@ async fn invite(
     let mut state = service.workspace.lock().await;
     let mut next = state.as_ref().ok_or_else(ApiError::missing)?.clone();
     let actor = owner(&next, &headers)?;
-    if request.role == Role::Owner {
+    if !matches!(request.role, Role::Dispatcher | Role::Viewer) {
         return Err(ApiError::forbidden());
     }
     let now = Utc::now();

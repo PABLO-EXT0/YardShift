@@ -3,6 +3,7 @@ use axum::body::Body;
 use axum::http::{header::HeaderName, HeaderValue};
 
 mod dispatch;
+mod membership;
 mod notifications;
 mod preferences;
 
@@ -505,12 +506,13 @@ async fn admin(
 ) -> Result<Json<Vec<Member>>, ApiError> {
     let store = state.service.workspace.lock().await;
     let workspace = store.as_ref().ok_or_else(ApiError::unauthorized)?;
-    owner_web(workspace, &headers)?;
+    let actor = membership::manager(workspace, &headers)?;
     Ok(Json(
         workspace
             .web
             .users
             .values()
+            .filter(|a| membership::can_view_account(actor.role, a.member.role))
             .map(|a| a.member.clone())
             .collect(),
     ))
@@ -536,8 +538,10 @@ async fn add_account(
     same_origin(&state, &headers)?;
     let mut store = state.service.workspace.lock().await;
     let mut next = store.as_ref().ok_or_else(ApiError::unauthorized)?.clone();
-    let actor = owner_web(&next, &headers)?;
-    if request.role == Role::Owner || next.web.users.len() >= MAX_MEMBERS {
+    let actor = membership::manager(&next, &headers)?;
+    if !membership::can_manage_account(actor.role, request.role)
+        || next.web.users.len() >= MAX_MEMBERS
+    {
         return Err(ApiError::forbidden());
     }
     let member = member(
@@ -551,12 +555,15 @@ async fn add_account(
         .web
         .users
         .values()
-        .any(|a| a.member.name.eq_ignore_ascii_case(&member.name))
+        .any(|a| {
+            (membership::can_view_account(actor.role, a.member.role) || a.member.id == actor.id)
+                && a.member.name.eq_ignore_ascii_case(&member.name)
+        })
     {
         return Err(ApiError::conflict());
     }
     let code = token();
-    let preferences = preferences::for_account(&next, &actor.id);
+    let preferences = membership::account_defaults(&next);
     next.web.users.insert(
         member.id.clone(),
         Account {
@@ -586,12 +593,12 @@ async fn rotate_account(
     same_origin(&state, &headers)?;
     let mut store = state.service.workspace.lock().await;
     let mut next = store.as_ref().ok_or_else(ApiError::unauthorized)?.clone();
-    let actor = owner_web(&next, &headers)?;
+    let actor = membership::manager(&next, &headers)?;
     let account = next
         .web
         .users
         .get_mut(&id)
-        .filter(|a| a.member.role != Role::Owner)
+        .filter(|a| membership::can_manage_account(actor.role, a.member.role))
         .ok_or_else(ApiError::missing)?;
     let code = token();
     account.code_hash = digest(&code);
@@ -616,11 +623,13 @@ async fn revoke_account(
     same_origin(&state, &headers)?;
     let mut store = state.service.workspace.lock().await;
     let mut next = store.as_ref().ok_or_else(ApiError::unauthorized)?.clone();
-    let actor = owner_web(&next, &headers)?;
-    let account = next.web.users.get(&id).ok_or_else(ApiError::missing)?;
-    if account.member.role == Role::Owner {
-        return Err(ApiError::forbidden());
-    }
+    let actor = membership::manager(&next, &headers)?;
+    let account = next
+        .web
+        .users
+        .get(&id)
+        .filter(|a| membership::can_manage_account(actor.role, a.member.role))
+        .ok_or_else(ApiError::missing)?;
     let name = account.member.name.clone();
     next.web.users.remove(&id);
     next.web.sessions.retain(|_, s| s.member_id != id);
@@ -647,6 +656,7 @@ async fn web_audit(
             .audit
             .iter()
             .rev()
+            .filter(|entry| !membership::recovery_activity(workspace, entry))
             .take(100)
             .map(|a| a.change.clone())
             .collect(),

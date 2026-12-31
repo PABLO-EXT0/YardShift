@@ -9,7 +9,10 @@ let polling = false;
 let shell: HTMLElement | null = null;
 
 const errText = (error: unknown) => error instanceof Error ? error.message : 'Something went wrong.';
-const roleLabel = (member: WebMember) => member.role === 'viewer' ? 'Read-only' : member.role === 'owner' ? 'Owner' : 'Dispatcher';
+const roleLabel = (member: WebMember) => ({
+  owner: 'Workspace recovery', team_admin: 'Team Admin', dispatcher: 'Dispatcher', viewer: 'Read-only',
+})[member.role];
+const canManageAccounts = (role: WebMember['role']) => role === 'owner' || role === 'team_admin';
 
 function codeBlock(code: string): string {
   return `<label class="ys-web-field"><span>Access code (shown once)</span>
@@ -36,7 +39,7 @@ function updateBanner(): void {
   banner.hidden = false;
   banner.querySelector('span')!.textContent = [session.workspace, session.member.name, roleLabel(session.member)].join(' · ');
   const button = banner.querySelector('button');
-  if (button) button.textContent = session.member.role === 'owner' ? 'Team admin' : 'Team';
+  if (button) button.textContent = canManageAccounts(session.member.role) ? 'Team admin' : 'Team';
   banner.dataset.teamStatus = 'good';
 }
 
@@ -98,9 +101,9 @@ function lock(ready: boolean, error = ''): void {
     <form id="web-auth-form" class="ys-web-form">
       <label class="ys-web-field"><span>Sign-in method</span><select id="web-auth-mode" class="input">
         <option value="login">Team access code</option>
-        ${ready ? '<option value="recover">Recover owner access</option>' : '<option value="owner">Set up team workspace</option>'}
+        ${ready ? '<option value="recover">Workspace recovery</option>' : '<option value="owner">Set up team workspace</option>'}
       </select></label>
-      <label class="ys-web-field" id="web-name-field" hidden><span>Owner name</span><input id="web-name" class="input" maxlength="80"></label>
+      <label class="ys-web-field" id="web-name-field" hidden><span>Your name</span><input id="web-name" class="input" maxlength="80"></label>
       <label class="ys-web-field" id="web-workspace-field" hidden><span>Workspace name</span><input id="web-workspace" class="input" maxlength="80"></label>
       <label class="ys-web-field"><span id="web-code-label">Access code</span><input id="web-code" type="password" class="input" maxlength="256" autocapitalize="off" spellcheck="false" autocomplete="off" required></label>
       <label class="ys-web-field"><span>Device label</span><input id="web-device" class="input" value="Browser" maxlength="80" required></label>
@@ -136,7 +139,7 @@ function lock(ready: boolean, error = ''): void {
         showBoard(await webRequest<WebSession>(path, 'POST', payload));
       } else {
         const result = await webRequest<{ status: WebSession; code: string }>(path, 'POST', payload);
-        form.innerHTML = `<p>Save this owner code somewhere private. Use it for normal sign-in on your devices.</p>
+        form.innerHTML = `<p>Save this workspace code somewhere private. Use it for normal sign-in on your devices.</p>
           ${codeBlock(result.code)}
           <button class="btn btn-primary" type="button" id="web-auth-continue">Open workspace</button>`;
         bindCopy(form);
@@ -166,16 +169,17 @@ export async function bootTeamWeb(appShell: HTMLElement): Promise<void> {
 export function openBrowserTeam(): void {
   if (!session?.member) return;
   const owner = session.member.role === 'owner';
+  const managesAccounts = canManageAccounts(session.member.role);
   mountOverlay(`<div class="modal-backdrop" data-close-overlay>
     <section class="modal ys-web-admin" role="dialog" aria-modal="true" aria-labelledby="web-team-title">
-      <div class="modal-header"><h2 id="web-team-title">${owner ? 'Team admin' : 'Team workspace'}</h2>
+      <div class="modal-header"><h2 id="web-team-title">${managesAccounts ? 'Team admin' : 'Team workspace'}</h2>
       <button class="btn" type="button" id="web-team-close">Close</button></div>
       <div class="modal-body ys-web-form">
         <p>Signed in as <b>${escapeHtml(session.member.name)}</b> · ${roleLabel(session.member)}</p>
-        ${owner ? `<form class="ys-web-form" id="web-add-account">
+        ${managesAccounts ? `<form class="ys-web-form" id="web-add-account">
           <h3>Add a teammate</h3>
           <label class="ys-web-field"><span>Full name</span><input class="input" name="name" maxlength="80" required></label>
-          <label class="ys-web-field"><span>Access</span><select class="input" name="role"><option value="dispatcher">Can edit (including managers)</option><option value="viewer">Read-only</option></select></label>
+          <label class="ys-web-field"><span>Access</span><select class="input" name="role"><option value="dispatcher">Dispatcher</option>${owner ? '<option value="viewer">Read-only</option><option value="team_admin">Team Admin</option>' : ''}</select></label>
           <button type="submit" class="btn btn-primary">Generate access code</button>
         </form><div id="web-account-code" class="ys-web-form"></div><div id="web-account-list"></div>` : ''}
         <p class="field-hint" id="web-admin-message" role="status"></p>

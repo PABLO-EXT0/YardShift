@@ -374,13 +374,93 @@ try {
   const noAdmin = await sameOriginJson(viewer.page, '/web/admin', 'POST', { name: 'Nope', role: 'dispatcher' });
   assert.equal(noAdmin.status, 403, 'Viewer must not issue account codes.');
 
+  // The recovery account remains a real, distinct account. A delegated
+  // administrator gets only the dispatcher directory and management scope.
+  await owner.locator('#web-add-account input[name="name"]').fill('CI Team Administrator');
+  await owner.locator('#web-add-account select[name="role"]').selectOption('team_admin');
+  await owner.locator('#web-add-account button[type="submit"]').click();
+  const teamAdminCard = owner.locator('.ys-web-account').filter({ hasText: 'CI Team Administrator' });
+  await teamAdminCard.locator('[data-rotate]').waitFor();
+  const teamAdminCode = (await owner.locator('#web-account-code #web-issued-code').inputValue()).trim();
+  const teamAdminContext = await browser.newContext({ ignoreHTTPSErrors: true });
+  const teamAdmin = await login(teamAdminContext, teamAdminCode, 'admin-browser');
+  assert.equal(teamAdmin.session.member.role, 'team_admin');
+  const ownerId = ownerSession.body.member.id;
+  const adminDirectory = await sameOriginJson(teamAdmin.page, '/web/admin');
+  assert.equal(adminDirectory.status, 200);
+  assert.deepEqual(adminDirectory.body.map(member => member.id), [dispatcherId]);
+  const fullDirectory = await sameOriginJson(owner, '/web/admin');
+  assert.ok(fullDirectory.body.some(member => member.id === ownerId && member.role === 'owner'));
+  assert.ok(fullDirectory.body.some(member => member.id === teamAdmin.session.member.id));
+  assert.equal((await sameOriginJson(dispatch.page, '/web/admin')).status, 403);
+  assert.equal((await sameOriginJson(viewer.page, '/web/admin')).status, 403);
+
+  await teamAdmin.page.getByRole('button', { name: 'Team admin' }).click();
+  await teamAdmin.page.locator('.ys-web-account').filter({ hasText: 'CI Manager' }).waitFor();
+  assert.equal(await teamAdmin.page.locator('.ys-web-account').count(), 1);
+  assert.deepEqual(await teamAdmin.page.locator('#web-add-account select[name="role"] option').evaluateAll(nodes => nodes.map(node => node.value)), ['dispatcher']);
+  for (const role of ['owner', 'team_admin', 'viewer']) {
+    assert.equal((await sameOriginJson(teamAdmin.page, '/web/admin', 'POST', { name: 'No escalation', role })).status, 403);
+  }
+  for (const id of [ownerId, teamAdmin.session.member.id, viewerId, '000000000000000000000000']) {
+    assert.equal((await sameOriginJson(teamAdmin.page, `/web/admin/${id}/rotate`, 'POST')).status, 404);
+    assert.equal((await sameOriginJson(teamAdmin.page, `/web/admin/${id}`, 'DELETE')).status, 404);
+  }
+  assert.equal((await sameOriginJson(owner, '/web/session')).body.member.role, 'owner');
+  assert.equal((await updateRules(teamAdmin.page, { retention_days: 1 })).status, 403);
+  assert.equal((await sameOriginJson(teamAdmin.page, '/web/read', 'POST', {
+    kind: 'preview_initial_import', json: initialImportFixture,
+  })).status, 403);
+  assert.equal((await sameOriginJson(teamAdmin.page, '/web/action', 'POST', {
+    date, revision: coworkerEdit.body.data.revision, kind: 'import_initial',
+    json: initialImportFixture, confirmed: true,
+  })).status, 403);
+
+  const adminBoard = await sameOriginJson(teamAdmin.page, `/web/board/${date}`);
+  assert.equal(adminBoard.status, 200);
+  assert.ok(adminBoard.body.rows.some(row => row.name === 'Fictional Owner Driver'), 'Owner edits remain shared.');
+  assert.equal(adminBoard.body.data.updated_by, '', 'Shared board metadata must not identify the recovery account.');
+  assert.ok(!JSON.stringify(adminBoard.body).includes(ownerId));
+  assert.equal((await sameOriginJson(owner, `/web/board/${date}`)).body.data.updated_by, ownerId);
+  const adminEdit = await sameOriginJson(teamAdmin.page, '/web/action', 'POST', {
+    date, revision: adminBoard.body.data.revision, kind: 'add_assignment_row',
+    row: { name: 'Fictional Team Admin Driver', truck: '' },
+  });
+  assert.equal(adminEdit.status, 200, 'Team administrators can edit assignments like dispatchers.');
+  const adminCreated = await sameOriginJson(teamAdmin.page, '/web/admin', 'POST', {
+    name: 'CI Scoped Dispatcher', role: 'dispatcher',
+  });
+  assert.equal(adminCreated.status, 200);
+  assert.equal(adminCreated.body.member.role, 'dispatcher');
+  const scopedId = adminCreated.body.member.id;
+  const scopedContext = await browser.newContext({ ignoreHTTPSErrors: true });
+  const scopedDispatcher = await login(scopedContext, adminCreated.body.code, 'scoped-browser');
+  assert.deepEqual((await preferenceBoard(scopedDispatcher.page)).body.data.settings,
+    (await preferenceBoard(owner)).body.data.settings, 'Scoped invites use workspace recovery defaults, not the admin’s preferences.');
+  const adminRotated = await sameOriginJson(teamAdmin.page, `/web/admin/${scopedId}/rotate`, 'POST');
+  assert.equal(adminRotated.status, 200);
+  assert.notEqual(adminRotated.body.code, adminCreated.body.code);
+  assert.equal((await sameOriginJson(scopedDispatcher.page, '/web/session')).body.member, null);
+  assert.equal((await sameOriginJson(teamAdmin.page, `/web/admin/${scopedId}`, 'DELETE')).status, 204);
+  await scopedContext.close();
+
   const audit = await sameOriginJson(owner, '/web/audit');
   assert.equal(audit.status, 200);
+  for (const page of [teamAdmin.page, dispatch.page, viewer.page]) {
+    const sharedAudit = await sameOriginJson(page, '/web/audit');
+    assert.equal(sharedAudit.status, 200);
+    assert.deepEqual(sharedAudit.body, audit.body, 'All accounts see the same shared audit history.');
+  }
+  assert.ok(audit.body.some(entry => entry.name === 'CI Team Administrator'), 'Delegated actions remain attributable.');
+  assert.ok(audit.body.every(entry => entry.name !== 'CI Owner' && entry.device !== 'owner-browser'));
+  const privateStore = JSON.parse(await readFile(storePath, 'utf8'));
+  assert.ok(privateStore.audit.some(entry => entry.member_id === ownerId),
+    'Recovery account activity remains in the private operator record.');
   const auditText = JSON.stringify(audit.body);
-  for (const secret of [setupCode, issuedCode, dispatcherCode, viewerCode, fixtureTopic]) {
+  for (const secret of [setupCode, issuedCode, dispatcherCode, viewerCode, teamAdminCode, adminCreated.body.code, adminRotated.body.code, fixtureTopic]) {
     assert.ok(!auditText.includes(secret), 'Audit output must not leak setup/access codes.');
   }
-  for (const context of [ownerContext, dispatchContext, secondDeviceContext, viewerContext]) {
+  for (const context of [ownerContext, dispatchContext, secondDeviceContext, viewerContext, teamAdminContext]) {
     const state = await context.storageState();
     const persistent = JSON.stringify(state.origins ?? []);
     assert.ok(!persistent.includes(dispatcherCode) && !persistent.includes(viewerCode), 'Access codes must not be stored in browser local/session storage.');
@@ -419,7 +499,7 @@ try {
   await fresh.page.locator('#team-web-auth').waitFor({ state: 'visible' });
   const afterLogout = await sameOriginJson(fresh.page, '/web/session');
   assert.equal(afterLogout.body.member, null, 'Logout must remove the browser session.');
-  console.log('Browser smoke passed: owner setup, shared dispatcher sessions, board write/read, viewer denial, audit secrecy, code rotation/revocation, and logout.');
+  console.log('Browser smoke passed: owner setup, shared dispatcher sessions, board write/read, scoped team administrator, viewer denial, common audit history, code rotation/revocation, and logout.');
 } finally {
   await browser?.close().catch(() => {});
   if (proxy?.listening) await new Promise(resolvePromise => proxy.close(resolvePromise));

@@ -39,6 +39,12 @@ Create a new, dedicated virtual host from `deploy/team/nginx.conf.example`. Repl
 4. Open the chosen HTTPS URL and verify `/healthz` returns `yardshift-team-web-v1`. Verify the browser sees the `__Host-yardshift` cookie as Secure, HttpOnly, SameSite=Strict, and that logout clears the session. Do not use HTTP for real accounts.
 5. Before real data is loaded, have the owner create the workspace and issue test accounts to intended team members. Confirm role permissions, cross-device updates, audit attribution, code rotation/revocation, and backup restoration with fictional records.
 
+## Browser account administration
+
+- The workspace recovery account manages all accounts and can create a **Team Admin** in **Team admin → Add a teammate**. Keep the server setup credential private.
+- A Team Admin can work the board like a dispatcher and can issue, rotate, and revoke dispatcher codes. The Team Admin directory lists dispatchers only; account creation and management endpoints enforce the same scope. Other roles cannot administer accounts.
+- Recent activity is the same for all signed-in accounts. It shows ordinary team activity and omits workspace recovery actions and identity. The private server workspace store still retains those records for operator accountability. Keep backups private.
+
 ## Browser and desktop boundaries
 
 - In the browser, assignments, Solo 2 carry-over, fleet and issue import, truck history, and shared rules use the authoritative team workspace. An edit that encounters a newer revision must be reapplied after refreshing. Undo is one step, only for the person who made the current saved change, and records a new revision. History reductions and starting imports are not undoable.

@@ -15,6 +15,7 @@ pub const MAX_TEAM_BODY: usize = 8 * 1024 * 1024;
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     Owner,
+    TeamAdmin,
     Dispatcher,
     Viewer,
 }

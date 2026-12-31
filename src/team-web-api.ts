@@ -6,7 +6,7 @@ export interface WebMember {
   id: string;
   name: string;
   device: string;
-  role: 'owner' | 'dispatcher' | 'viewer';
+  role: 'owner' | 'team_admin' | 'dispatcher' | 'viewer';
   joined_at: string;
 }
 export interface WebSession {
