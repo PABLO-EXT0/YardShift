@@ -1,3 +1,4 @@
+import { isTeamWeb, webAction, webBoard, webRead } from './team-web-api';
 import { getCarryoverDateLabel } from './carryover-date';
 // Typed Tauri IPC API client for YardShift.
 // Uses @tauri-apps/api/core invoke inside Tauri; falls back to a clean in-memory
@@ -547,6 +548,7 @@ async function fleetDataToMutationResult(
 // ── Public API ───────────────────────────────────────────────────────────────
 
 export async function getBoard(date = todayIso()): Promise<BoardSnapshot> {
+  if (isTeamWeb()) return webBoard(date);
   if (isTauriRuntime()) {
     const [state, day] = await Promise.all([
       invoke<TauriLoadStateResponse>('load_state'),
@@ -581,6 +583,7 @@ export async function getBoard(date = todayIso()): Promise<BoardSnapshot> {
 }
 
 export async function addAssignmentRow(input: AddAssignmentRowInput): Promise<MutationResult> {
+  if (isTeamWeb()) return webAction('add_assignment_row', input.date, { ...input, row: { ...input.row, exception_stamp: undefined } });
   if (isTauriRuntime()) {
     const row: AssignmentRow = {
       name: input.row.name ?? '',
@@ -625,6 +628,7 @@ export async function addAssignmentRow(input: AddAssignmentRowInput): Promise<Mu
 }
 
 export async function updateAssignmentRow(input: UpdateAssignmentRowInput): Promise<MutationResult> {
+  if (isTeamWeb()) return webAction('update_assignment_row', input.date, { ...input, patch: { ...input.patch, exception_stamp: undefined } });
   if (isTauriRuntime()) {
     const current = await invoke<TauriDayViewResponse>('get_day_view', { date: input.date });
     const existing = current.rows[input.row_index];
@@ -672,6 +676,7 @@ export async function updateAssignmentRow(input: UpdateAssignmentRowInput): Prom
 }
 
 export async function deleteAssignmentRow(input: DeleteAssignmentRowInput): Promise<MutationResult> {
+  if (isTeamWeb()) return webAction('delete_assignment_row', input.date, input);
   if (isTauriRuntime()) {
     const day = await invoke<TauriDayViewResponse>('delete_assignment_row', {
       date: input.date,
@@ -689,6 +694,7 @@ export async function deleteAssignmentRow(input: DeleteAssignmentRowInput): Prom
 }
 
 export async function setRowsAlertMuted(input: SetRowsAlertMutedInput): Promise<MutationResult> {
+  if (isTeamWeb()) return webAction('set_rows_alert_muted', input.date, input);
   if (isTauriRuntime()) {
     const day = await invoke<TauriDayViewResponse>('set_rows_alert_muted', {
       date: input.date,
@@ -741,6 +747,7 @@ export async function reorderAssignmentRow(input: {
   from_index: number;
   to_index: number;
 }): Promise<MutationResult> {
+  if (isTeamWeb()) return webAction('reorder_assignment_row', input.date, input);
   if (isTauriRuntime()) {
     const data = await invoke<FleetData>('reorder_assignment_row', {
       date: input.date,
@@ -763,6 +770,7 @@ export async function reorderAssignmentRow(input: {
 }
 
 export async function swapOrReplace(input: SwapOrReplaceInput): Promise<MutationResult> {
+  if (isTeamWeb()) return webAction('swap_or_replace', input.date, input);
   if (isTauriRuntime()) {
     let unitId = input.truck_id ?? '';
     if (typeof input.source_row === 'number' && !input.truck_id) {
@@ -836,6 +844,7 @@ export async function swapOrReplace(input: SwapOrReplaceInput): Promise<Mutation
 }
 
 export async function autoAssign(input: AutoAssignInput): Promise<MutationResult> {
+  if (isTeamWeb()) return webAction('auto_assign', input.date, input);
   if (isTauriRuntime()) {
     const day = await invoke<TauriDayViewResponse>('auto_assign', {
       date: input.date,
@@ -875,6 +884,7 @@ export async function autoAssign(input: AutoAssignInput): Promise<MutationResult
 }
 
 export async function spareChoices(input: SpareChoicesInput): Promise<string[]> {
+  if (isTeamWeb()) return webRead('spare_choices', input);
   if (isTauriRuntime()) {
     return invoke<string[]>('spare_choices', {
       date: input.date,
@@ -887,6 +897,7 @@ export async function spareChoices(input: SpareChoicesInput): Promise<string[]> 
 }
 
 export async function parseAndApplySheet(input: ParseAndApplySheetInput): Promise<MutationResult> {
+  if (isTeamWeb()) return webAction('parse_and_apply_sheet', input.date, input);
   if (isTauriRuntime()) {
     const day = await invoke<TauriDayViewResponse>('parse_and_apply_sheet', {
       date: input.date,
@@ -1009,6 +1020,7 @@ function computePreviewReactivations(text: string): PendingReactivation[] {
 }
 
 export async function previewImportIssues(text: string): Promise<PreviewImportIssuesResult> {
+  if (isTeamWeb()) return webRead('preview_import_issues', { text });
   if (isTauriRuntime()) {
     return invoke<PreviewImportIssuesResult>('preview_import_issues', { text });
   }
@@ -1031,6 +1043,7 @@ export async function previewImportIssues(text: string): Promise<PreviewImportIs
 
 export async function importIssues(input: ImportIssuesInput): Promise<MutationResult> {
   const date = input.date || todayIso();
+  if (isTeamWeb()) return webAction('import_issues', date, input);
   if (isTauriRuntime()) {
     const res = await invoke<TauriImportIssuesResult>('import_issues', {
       text: input.text,
@@ -1097,6 +1110,7 @@ export async function importIssues(input: ImportIssuesInput): Promise<MutationRe
 
 export async function upsertTruck(input: UpsertTruckInput): Promise<MutationResult> {
   const date = input.date || todayIso();
+  if (isTeamWeb()) return webAction('upsert_truck', date, input);
   if (isTauriRuntime()) {
     const data = await invoke<FleetData>('upsert_truck', {
       truck: input.truck,
@@ -1116,6 +1130,7 @@ export async function upsertTruck(input: UpsertTruckInput): Promise<MutationResu
 
 export async function deleteTruck(input: DeleteTruckInput): Promise<MutationResult> {
   const date = input.date || todayIso();
+  if (isTeamWeb()) return webAction('delete_truck', date, input);
   if (isTauriRuntime()) {
     const data = await invoke<FleetData>('delete_truck', {
       id: input.truck_id,
@@ -1131,6 +1146,7 @@ export async function deleteTruck(input: DeleteTruckInput): Promise<MutationResu
 
 export async function bulkSetTruckStatus(input: BulkSetTruckStatusInput): Promise<MutationResult> {
   const date = input.date || todayIso();
+  if (isTeamWeb()) return webAction('bulk_set_truck_status', date, input);
   if (isTauriRuntime()) {
     const data = await invoke<FleetData>('bulk_set_truck_status', {
       ids: input.truck_ids,
@@ -1159,6 +1175,7 @@ export async function bulkSetTruckStatus(input: BulkSetTruckStatusInput): Promis
 
 export async function updateSettings(input: UpdateSettingsInput): Promise<MutationResult> {
   const date = input.date || todayIso();
+  if (isTeamWeb()) return webAction('update_settings', date, input);
   if (isTauriRuntime()) {
     const data = await invoke<FleetData>('save_settings', {
       settings: input.settings,
@@ -1176,6 +1193,7 @@ export async function testNtfyNotification(input: {
   topic: string;
   priority: number;
 }): Promise<string> {
+  if (isTeamWeb()) throw new Error('Personal arrival alerts are not available in the team pilot.');
   if (isTauriRuntime()) {
     return invoke<string>('test_ntfy_notification', {
       serverUrl: input.server_url,
@@ -1187,6 +1205,7 @@ export async function testNtfyNotification(input: {
 }
 
 export async function copyTrucks(input: CopyTrucksInput): Promise<string> {
+  if (isTeamWeb()) return webRead('copy_trucks', input);
   if (isTauriRuntime()) {
     return invoke<string>('copy_trucks', { date: input.date });
   }
@@ -1195,6 +1214,7 @@ export async function copyTrucks(input: CopyTrucksInput): Promise<string> {
 }
 
 export async function copySpares(input: CopySparesInput): Promise<string> {
+  if (isTeamWeb()) return webRead('copy_spares', input);
   if (isTauriRuntime()) {
     return invoke<string>('copy_spares', { date: input.date });
   }
@@ -1204,6 +1224,7 @@ export async function copySpares(input: CopySparesInput): Promise<string> {
 }
 
 export async function undo(date = todayIso()): Promise<MutationResult> {
+  if (isTeamWeb()) return webAction('undo', date, {});
   if (isTauriRuntime()) {
     const state = await invoke<TauriLoadStateResponse>('undo');
     const day = await invoke<TauriDayViewResponse>('get_day_view', { date });
@@ -1226,6 +1247,7 @@ export async function undo(date = todayIso()): Promise<MutationResult> {
 }
 
 export async function listBackups(): Promise<string[]> {
+  if (isTeamWeb()) return [];
   if (isTauriRuntime()) {
     return invoke<string[]>('list_backups');
   }
@@ -1234,6 +1256,7 @@ export async function listBackups(): Promise<string[]> {
 
 export async function restoreBackup(input: RestoreBackupInput): Promise<MutationResult> {
   const date = input.date || todayIso();
+  if (isTeamWeb()) throw new Error('Shared backups are managed on the team server.');
   if (isTauriRuntime()) {
     const data = await invoke<FleetData>('restore_backup', {
       name: input.name,
@@ -1251,6 +1274,7 @@ export async function restoreBackup(input: RestoreBackupInput): Promise<Mutation
 
 export async function importLegacyV05(input: ImportLegacyV05Input): Promise<MutationResult> {
   const date = input.date || todayIso();
+  if (isTeamWeb()) return webAction('import_initial', input.date ?? todayIso(), { json: input.json, confirmed: true });
   if (isTauriRuntime()) {
     const data = await invoke<FleetData>('import_legacy_v05', {
       jsonOrPath: input.json || null,

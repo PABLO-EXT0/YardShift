@@ -2,8 +2,11 @@
 
 import './styles/app.css';
 import { isTauriRuntime } from './api';
+import { isTeamWeb } from './team-web-api';
+import { bootTeamWeb, openBrowserTeam } from './components/team-web';
 import { openCopyFallbackModal, openQrSyncModal, openRowComposerModal } from './components/modals';
 import { icon } from './icons';
+import { hasTeamWorkspace, openTeamSyncModal, refreshTeamStatus } from './components/team';
 import {
   addDaysIso,
   changeDate,
@@ -35,8 +38,9 @@ const appRoot = document.getElementById('app') as HTMLElement;
 
 // Build persistent shell structure once so overlays & toast stack stay stable
 appRoot.innerHTML = `
-  <div class="app-shell">
+  <div class="app-shell"${isTeamWeb() ? ' hidden' : ''}>
     <header class="topbar" id="topbar"></header>
+    <div class="team-status-bar" id="team-status-bar" hidden><span role="status"></span> <button type="button" class="btn btn-sm btn-ghost" id="team-status-open">Team Sync</button></div>
     <main class="main-content" id="view-root"></main>
     <nav class="bottom-nav" id="bottom-nav" aria-label="Primary navigation"></nav>
   </div>
@@ -115,7 +119,7 @@ function updateTopbarClock(): void {
 }
 
 function updateTopbarStatusInPlace(): void {
-  const inTauri = isTauriRuntime();
+  const inTauri = isTauriRuntime() || isTeamWeb();
   const savedText = document.getElementById('topbar-saved-text');
   const savedDot = document.getElementById('topbar-saved-dot') as HTMLElement | null;
   if (savedText) {
@@ -154,7 +158,7 @@ function renderTopbar(): void {
   lastTopbarKey = key;
   const today = todayIso();
   const tomorrow = addDaysIso(today, 1);
-  const inTauri = isTauriRuntime();
+  const inTauri = isTauriRuntime() || isTeamWeb();
   const clockLabel = formatCockpitClock(tz);
   const hasPeers = (state.syncStatus?.peers.length ?? 0) > 0;
 
@@ -207,7 +211,7 @@ function renderTopbar(): void {
         <span class="topbar-sync-dot" id="topbar-sync-dot"${hasPeers ? '' : ' hidden'}></span>
       </button>
 
-      <span class="preview-badge" title="${inTauri ? 'Saved locally' : 'Browser preview mode'}">
+      <span class="preview-badge" title="${isTeamWeb() ? 'Shared workspace' : inTauri ? 'Saved locally' : 'Browser preview mode'}">
         <span class="dot" id="topbar-saved-dot" style="background:${inTauri ? 'var(--mint)' : 'var(--amber-warn)'};"></span>
         <span id="topbar-saved-text">${escapeHtml(inTauri ? state.savedLabel : 'Preview')}</span>
       </span>
@@ -283,7 +287,11 @@ function renderTopbar(): void {
   });
   topbarEl.querySelector('#tb-today')?.addEventListener('click', () => void changeDate(today));
   topbarEl.querySelector('#tb-tomorrow')?.addEventListener('click', () => void changeDate(tomorrow));
-  topbarEl.querySelector('#tb-qr-sync')?.addEventListener('click', () => openQrSyncModal());
+  topbarEl.querySelector('#tb-qr-sync')?.addEventListener('click', () => {
+    if (isTeamWeb()) openBrowserTeam();
+    else if (hasTeamWorkspace()) openTeamSyncModal();
+    else openQrSyncModal();
+  });
 }
 
 function renderBottomNav(): void {
@@ -436,7 +444,7 @@ window.addEventListener('keydown', (e) => {
       searchEl.select();
     }
   } else if (key === 'n' && !e.shiftKey) {
-    if (state.snapshot) {
+    if (state.snapshot && document.documentElement.dataset.teamAccess !== 'readonly') {
       e.preventDefault();
       openRowComposerModal({ mode: 'add', insertAfterIndex: state.selectedRowIndex });
     }
@@ -450,11 +458,19 @@ window.addEventListener('keydown', (e) => {
 });
 
 // Initial load
+window.addEventListener('yardshift:open-team', openTeamSyncModal);
+document.getElementById('team-status-open')?.addEventListener('click', isTeamWeb() ? openBrowserTeam : openTeamSyncModal);
 render();
-void loadBoard(state.date);
+if (isTeamWeb()) {
+  document.documentElement.classList.add('ys-team-web');
+  void bootTeamWeb(appRoot.querySelector<HTMLElement>('.app-shell')!);
+} else {
+  void loadBoard(state.date);
+}
 
 if (isTauriRuntime()) {
   void doLoadSyncStatus();
+  void refreshTeamStatus();
   void (async () => {
     const { listen } = await import('@tauri-apps/api/event');
     await listen('yardshift:peers-changed', () => {
@@ -462,8 +478,15 @@ if (isTauriRuntime()) {
       showToast('Device paired', 'accent');
       window.dispatchEvent(new CustomEvent('ys:peer-paired'));
     });
+    await listen('yardshift:team-changed', () => {
+      void refreshTeamStatus();
+      void doLoadSyncStatus();
+    });
     await listen('yardshift:data-changed', () => {
       void loadBoard(state.date);
     });
+    // A very fast startup pull can finish before the webview subscribes.
+    await refreshTeamStatus();
+    if (hasTeamWorkspace()) void loadBoard(state.date);
   })().catch(() => {});
 }

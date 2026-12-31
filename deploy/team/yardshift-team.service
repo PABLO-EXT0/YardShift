@@ -1,0 +1,33 @@
+[Unit]
+Description=YardShift private team workspace
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=yardshift-team
+StateDirectoryMode=0700
+RuntimeDirectory=yardshift-team
+UMask=0077
+Environment=YARDSHIFT_TEAM_BIND=127.0.0.1:47932
+Environment=YARDSHIFT_TEAM_STORE=/var/lib/yardshift-team/workspace.json
+LoadCredential=setup:/etc/yardshift-team/setup
+ExecStart=/usr/local/bin/yardshift-team-server
+Restart=on-failure
+RestartSec=4
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target
