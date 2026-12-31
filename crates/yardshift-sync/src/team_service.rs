@@ -165,7 +165,9 @@ impl TeamService {
                 if entry.id.is_empty() || !used.insert(entry.id.clone()) {
                     loop {
                         entry.id = new_mutation_id();
-                        if used.insert(entry.id.clone()) { break; }
+                        if used.insert(entry.id.clone()) {
+                            break;
+                        }
                     }
                     changed = true;
                 }
