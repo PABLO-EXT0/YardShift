@@ -635,10 +635,21 @@ async fn revoke_account(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Serialize)]
+struct WebAuditEntry {
+    id: String,
+    change: Change,
+}
+
+#[derive(Deserialize)]
+struct DeleteAuditEntries {
+    ids: Vec<String>,
+}
+
 async fn web_audit(
     State(state): State<WebState>,
     headers: HeaderMap,
-) -> Result<Json<Vec<Change>>, ApiError> {
+) -> Result<Json<Vec<WebAuditEntry>>, ApiError> {
     let store = state.service.workspace.lock().await;
     let workspace = store.as_ref().ok_or_else(ApiError::unauthorized)?;
     authenticate_web(workspace, &headers)?;
@@ -648,7 +659,10 @@ async fn web_audit(
             .iter()
             .rev()
             .take(100)
-            .map(|a| a.change.clone())
+            .map(|entry| WebAuditEntry {
+                id: entry.id.clone(),
+                change: entry.change.clone(),
+            })
             .collect(),
     ))
 }
@@ -656,12 +670,26 @@ async fn web_audit(
 async fn clear_web_audit(
     State(state): State<WebState>,
     headers: HeaderMap,
+    Json(request): Json<DeleteAuditEntries>,
 ) -> Result<StatusCode, ApiError> {
     same_origin(&state, &headers)?;
+    if request.ids.is_empty()
+        || request.ids.len() > 100
+        || request.ids.iter().any(|id| id.is_empty() || id.len() > 128)
+    {
+        return Err(ApiError::bad());
+    }
+    let selected: BTreeSet<_> = request.ids.iter().collect();
+    if selected.len() != request.ids.len() {
+        return Err(ApiError::bad());
+    }
     let mut store = state.service.workspace.lock().await;
     let mut next = store.as_ref().ok_or_else(ApiError::unauthorized)?.clone();
     owner_web(&next, &headers)?;
-    next.audit.clear();
+    if request.ids.iter().any(|id| !next.audit.iter().any(|entry| entry.id == *id)) {
+        return Err(ApiError::conflict());
+    }
+    next.audit.retain(|entry| !selected.contains(&entry.id));
     state.service.save(&next)?;
     *store = Some(next);
     Ok(StatusCode::NO_CONTENT)
