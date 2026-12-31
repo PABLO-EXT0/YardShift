@@ -95,7 +95,7 @@ pub fn router(service: TeamService, dist: PathBuf, origin: String) -> io::Result
         .route("/web/admin", get(admin).post(add_account))
         .route("/web/admin/:id", axum::routing::delete(revoke_account))
         .route("/web/admin/:id/rotate", post(rotate_account))
-        .route("/web/audit", get(web_audit))
+        .route("/web/audit", get(web_audit).delete(clear_web_audit))
         .merge(dispatch::routes())
         .merge(notifications::routes())
         .layer(DefaultBodyLimit::max(MAX_TEAM_BODY))
@@ -651,4 +651,19 @@ async fn web_audit(
             .map(|a| a.change.clone())
             .collect(),
     ))
+}
+
+async fn clear_web_audit(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    same_origin(&state, &headers)?;
+    let mut store = state.service.workspace.lock().await;
+    let mut next = store.as_ref().ok_or_else(ApiError::unauthorized)?.clone();
+    let actor = owner_web(&next, &headers)?;
+    next.audit.clear();
+    record(&mut next, &actor, "Audit log cleared".into(), String::new());
+    state.service.save(&next)?;
+    *store = Some(next);
+    Ok(StatusCode::NO_CONTENT)
 }
