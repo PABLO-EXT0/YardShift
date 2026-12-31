@@ -1,3 +1,4 @@
+import { bindTeamWebBoardRevision, isTeamWeb, webRead } from '../team-web-api';
 import { getCarryoverDateLabel } from '../carryover-date';
 export { getCarryoverDateLabel } from '../carryover-date';
 // Central reactive state store and pure helpers for YardShift.
@@ -694,13 +695,14 @@ function applyMutation(res: MutationResult, date = state.date, flashRows?: numbe
   state.snapshot = {
     date,
     data: res.data,
+    preferences_revision: res.preferences_revision,
     rows: dayRows,
     carryover_rows: res.carryover_rows ?? state.snapshot?.carryover_rows ?? [],
     issues: res.issues,
     spares: res.spares.filter((id) => !assignedSet.has(id.trim().toUpperCase())),
     spare_sleepers: res.spare_sleepers,
     can_undo: res.can_undo,
-    preview_mode: !isTauriRuntime(),
+    preview_mode: !isTauriRuntime() && !isTeamWeb(),
   };
   state.savedLabel = 'Saved';
   emitStatus();
@@ -711,6 +713,7 @@ function applyMutation(res: MutationResult, date = state.date, flashRows?: numbe
 }
 
 async function runAction<T>(fn: () => Promise<T>, label?: string): Promise<T | null> {
+  if (isTeamWeb() && (state.busy || state.loading)) return null;
   state.busy = true;
   if (label) state.savedLabel = label;
   state.error = null;
@@ -734,7 +737,7 @@ export function setView(view: ViewId): void {
   if (state.view === view) return;
   state.view = view;
   notify();
-  if (view === 'rules') {
+  if (view === 'rules' && !isTeamWeb()) {
     void doLoadBackups();
   }
 }
@@ -839,26 +842,34 @@ export function clearBoardRowSelection(): void {
   }
 }
 
+bindTeamWebBoardRevision(() => state.snapshot?.date === state.date ? state.snapshot?.data.revision : undefined);
+
+let teamLoadSequence = 0;
 export async function loadBoard(date = state.date): Promise<void> {
+  const teamLoad = isTeamWeb() ? ++teamLoadSequence : 0;
   state.loading = true;
   state.error = null;
   state.date = date;
   notify();
   try {
-    state.snapshot = await getBoard(date);
+    const snapshot = await getBoard(date);
+    if (teamLoad && teamLoad !== teamLoadSequence) return;
+    state.snapshot = snapshot;
     state.savedLabel = 'Saved';
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     state.error = msg;
     showToast(msg, 'danger');
   } finally {
-    state.loading = false;
-    notify();
+    if (!teamLoad || teamLoad === teamLoadSequence) {
+      state.loading = false;
+      notify();
+    }
   }
 }
 
 export function loadFictionalPreview(): void {
-  if (isTauriRuntime()) return;
+  if (isTauriRuntime() || isTeamWeb()) return;
   state.snapshot = loadPreviewData(state.date);
   state.boardFilter = 'all';
   state.search = '';
@@ -870,6 +881,7 @@ export function loadFictionalPreview(): void {
 }
 
 export async function changeDate(date: string): Promise<void> {
+  if (isTeamWeb() && state.busy) return;
   state.selectedRowIndex = null;
   state.selectedRowIndices.clear();
   state.lastSelectedRowIndex = null;
@@ -892,7 +904,7 @@ export async function doAddRow(
   state.selectedRowIndex = targetIdx;
   applyMutation(res, state.date, [targetIdx]);
   showToast(res.message || 'Row added', 'accent', {
-    actionLabel: 'Undo',
+    actionLabel: !isTeamWeb() || res.can_undo ? 'Undo' : undefined,
     onAction: () => {
       void doUndo();
     },
@@ -930,7 +942,7 @@ export async function doDeleteRow(rowIndex: number): Promise<boolean> {
   state.lastSelectedRowIndex = null;
   applyMutation(res, state.date);
   showToast(`Removed ${rowName}`, 'default', {
-    actionLabel: 'Undo',
+    actionLabel: !isTeamWeb() || res.can_undo ? 'Undo' : undefined,
     onAction: () => {
       void doUndo();
     },
@@ -959,7 +971,7 @@ export async function doSetRowsAlertMuted(rowIndices: number[], muted: boolean):
       ? 'Arrival alert restored'
       : `Restored ${count} arrival alerts`;
   showToast(res.message || fallbackMsg, 'default', {
-    actionLabel: 'Undo',
+    actionLabel: !isTeamWeb() || res.can_undo ? 'Undo' : undefined,
     onAction: () => {
       void doUndo();
     },
@@ -987,7 +999,7 @@ export async function doSwapOrReplace(
   if (typeof options.sourceRow === 'number') flash.push(options.sourceRow);
   applyMutation(res, state.date, flash);
   showToast(res.message || 'Assignment updated', 'accent', {
-    actionLabel: 'Undo',
+    actionLabel: !isTeamWeb() || res.can_undo ? 'Undo' : undefined,
     onAction: () => {
       void doUndo();
     },
@@ -1003,7 +1015,7 @@ export async function doAutoAssign(fillEmptyOnly = false): Promise<boolean> {
   if (!res) return false;
   applyMutation(res, state.date);
   showToast(res.message || 'Auto-assign complete', 'accent', {
-    actionLabel: 'Undo',
+    actionLabel: !isTeamWeb() || res.can_undo ? 'Undo' : undefined,
     onAction: () => {
       void doUndo();
     },
@@ -1067,7 +1079,7 @@ export async function doReorderRow(fromIndex: number, toIndex: number): Promise<
   if (state.selectedRowIndex === fromIndex) state.selectedRowIndex = toIndex;
   applyMutation(res, state.date);
   showToast(`Moved row #${fromIndex + 1} → #${toIndex + 1}`, 'default', {
-    actionLabel: 'Undo',
+    actionLabel: !isTeamWeb() || res.can_undo ? 'Undo' : undefined,
     onAction: () => {
       void doUndo();
     },
@@ -1083,7 +1095,7 @@ export async function doPasteSheet(mode: PasteMode, text: string): Promise<boole
   if (!res) return false;
   applyMutation(res, state.date);
   showToast(res.message || 'Sheet imported', 'accent', {
-    actionLabel: 'Undo',
+    actionLabel: !isTeamWeb() || res.can_undo ? 'Undo' : undefined,
     onAction: () => {
       void doUndo();
     },
@@ -1127,7 +1139,7 @@ export async function doDeleteTruck(truckId: string): Promise<boolean> {
   state.selectedTruckIds.delete(truckId);
   applyMutation(res, state.date);
   showToast(res.message || `Removed ${truckId}`, 'default', {
-    actionLabel: 'Undo',
+    actionLabel: !isTeamWeb() || res.can_undo ? 'Undo' : undefined,
     onAction: () => {
       void doUndo();
     },
@@ -1156,13 +1168,14 @@ export async function doUpdateSettings(
     state.snapshot = {
       date: state.date,
       data: res.data,
+      preferences_revision: res.preferences_revision,
       rows: dayRows,
       carryover_rows: res.carryover_rows ?? state.snapshot?.carryover_rows ?? [],
       issues: res.issues,
       spares: res.spares.filter((id) => !assignedSet.has(id.trim().toUpperCase())),
       spare_sleepers: res.spare_sleepers,
       can_undo: res.can_undo,
-      preview_mode: !isTauriRuntime(),
+      preview_mode: !isTauriRuntime() && !isTeamWeb(),
     };
     state.savedLabel = 'Saved';
     emitStatus();
@@ -1207,6 +1220,19 @@ export async function doRestoreBackup(name: string): Promise<boolean> {
 }
 
 export async function doImportLegacyV05(json: string): Promise<boolean> {
+  if (isTeamWeb()) {
+    const preview = await runAction(
+      () => webRead<{ trucks: number; days: number; rows: number; retention_days: number }>('preview_initial_import', { json }),
+      'Reviewing import...'
+    );
+    if (!preview) return false;
+    const message = `Import ${preview.trucks} trucks and ${preview.rows} assignments across ${preview.days} days into this empty team workspace? Everyone on the team will be able to see the imported data. Days outside the current ${preview.retention_days}-day retention period won’t be imported.`;
+    if (!window.confirm(message)) {
+      state.savedLabel = 'Saved';
+      emitStatus();
+      return false;
+    }
+  }
   const res = await runAction(() => importLegacyV05({ json, date: state.date }), 'Importing...');
   if (!res) return false;
   applyMutation(res, state.date);

@@ -1,3 +1,5 @@
+import { isTeamWeb } from '../team-web-api';
+import { mountWebPhoneAlerts, webPhoneAlertsHtml } from '../components/web-phone-alerts';
 // Configurable Dispatch Rules, Preferences, Backups, Legacy Import & Updater view.
 // Persistent shell with instant auto-save and sticky Live Board Reaction preview on Alerts tab.
 
@@ -209,8 +211,10 @@ const DEMO_PREVIEW_ROWS: LivePreviewRow[] = [
   },
 ];
 
+let lastSavedRetentionDays = 14;
 let autoSaveTimer: number | null = null;
 let lastShellSettingsRev = -1;
+let lastShellPreferencesRev: number | undefined;
 let lastSystemBackupsSig = '';
 let lastSystemUpdateSig = '';
 
@@ -419,7 +423,7 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
       countHtml: `<span class="rules-subnav-count tabular" id="rules-tab-count-drivers"${initialDriverRulesCount > 0 ? '' : ' hidden'}>${initialDriverRulesCount}</span>`,
     },
     { id: 'ntfy', label: 'Phone Alerts (ntfy)' },
-    { id: 'system', label: 'Updates & Backups' },
+    { id: 'system', label: isTeamWeb() ? 'Workspace' : 'Updates & Backups' },
   ];
 
   const isTab = (id: RulesTabId) => activeRulesTab === id;
@@ -430,7 +434,7 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
         <div>
           <h1 style="margin:0;font-size:24px;font-weight:700;letter-spacing:-0.025em;color:var(--text-primary);">Rules &amp; settings</h1>
           <p style="margin:5px 0 0;font-size:13px;color:var(--text-muted);">
-            Changes save automatically across alerts, dispatch defaults, driver rules, and phone notifications.
+            ${isTeamWeb() ? 'Alerts, colors, dispatch defaults and phone alerts are personal. Driver rules are shared.' : 'Changes save automatically across alerts, dispatch defaults, driver rules, and phone notifications.'}
           </p>
         </div>
         <span class="badge badge-mint rules-autosave-pill" id="rules-autosave-pill" aria-live="polite">Saved</span>
@@ -546,7 +550,7 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
             id="rules-pane-ntfy"
             role="tabpanel"
           >
-            <section class="studio-card card" id="ntfy-card">
+            ${isTeamWeb() ? webPhoneAlertsHtml() : `<section class="studio-card card" id="ntfy-card">
               <div>
                 <h2 class="card-title">Phone arrival alerts (ntfy)</h2>
                 <p class="card-desc">Get a phone alert when a driver is due to arrive.</p>
@@ -599,7 +603,7 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
               <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
                 <button type="button" class="btn" id="btn-ntfy-test">Send test alert</button>
               </div>
-            </section>
+            </section>`}
           </div>
 
           <div
@@ -607,6 +611,11 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
             id="rules-pane-system"
             role="tabpanel"
           >
+            <div class="settings-section" style="padding:12px 0;">
+              <button type="button" class="btn btn-sm" id="rules-team-sync">Team Sync</button>
+              <p class="field-hint">Create or join a private workspace without changing your personal assignments.</p>
+            </div>
+
             <section class="studio-card card">
               <div>
                 <h2 class="card-title">Motion &amp; accessibility</h2>
@@ -622,11 +631,24 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
               </div>
             </section>
 
+            <section class="studio-card card">
+              <div>
+                <h2 class="card-title">Assignment history retention</h2>
+                <p class="card-desc">Keep schedule days for truck-history searches. Increasing this setting only affects data that still exists; it cannot restore days already pruned.</p>
+              </div>
+              <label class="field" style="max-width:260px;">
+                <span class="field-label">Keep assignment history (days)</span>
+                <input class="input tabular" id="history-retention-days" type="number" min="1" max="3650" step="1" value="${s.retention_days}"${isTeamWeb() && document.documentElement.dataset.teamAccess !== 'owner' ? ' disabled' : ''} />
+                <span class="field-hint">Choose 365 for about a year. Existing personal settings are preserved until you change this.</span>
+                <span class="field-hint" id="history-retention-error" role="status" style="color:var(--amber-warn);"></span>
+              </label>
+            </section>
+
             <section class="studio-card card" id="rules-updates-card">
               ${renderUpdatesSectionHtml()}
             </section>
 
-            <section class="studio-card card">
+            <section class="studio-card card" id="rules-backups-card">
               <div style="display:flex;align-items:center;justify-content:space-between;">
                 <div>
                   <h2 class="card-title">Backups</h2>
@@ -641,8 +663,8 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
 
             <section class="studio-card card" id="legacy-import-card">
               <div>
-                <h2 class="card-title">Import v0.5 data</h2>
-                <p class="card-desc">Paste the contents of a v0.5 <span class="mono">fleet.json</span> or choose a file.</p>
+                <h2 class="card-title">${isTeamWeb() ? 'Import starting data' : 'Import v0.5 data'}</h2>
+                <p class="card-desc">${isTeamWeb() ? 'Owner only. Review a YardShift fleet JSON file before loading it into an empty team workspace.' : 'Paste the contents of a v0.5 fleet.json or choose a file.'}</p>
               </div>
               <textarea class="textarea" id="legacy-json-input" rows="4" placeholder='{"fleet": {}, "days": {}}'></textarea>
               <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -651,7 +673,7 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
                   <input type="file" accept=".json,application/json" id="legacy-json-file" class="sr-only" />
                 </label>
                 <button type="button" class="btn btn-primary btn-sm" id="btn-import-legacy">
-                  ${icon('check', 14)} Import v0.5 data
+                  ${icon('check', 14)} ${isTeamWeb() ? 'Preview import' : 'Import v0.5 data'}
                 </button>
               </div>
             </section>
@@ -727,6 +749,10 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
   const attentionCountEl = shell.querySelector('#live-attention-count');
   const form = shell.querySelector('#rules-form') as HTMLFormElement;
 
+  const webNtfy = shell.querySelector<HTMLFormElement>('#web-ntfy-form');
+  const loadWebAlerts = webNtfy && mountWebPhoneAlerts(webNtfy);
+  if (activeRulesTab === 'ntfy') void loadWebAlerts?.();
+
   // Sub-nav switching (all panes stay mounted, toggle is-single-col for full width on non-alert tabs)
   subnav.addEventListener('click', (e) => {
     const btn = (e.target as HTMLElement).closest('[data-rules-tab]') as HTMLButtonElement | null;
@@ -734,6 +760,7 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
     const nextTab = btn.dataset.rulesTab as RulesTabId | undefined;
     if (!nextTab) return;
     activeRulesTab = nextTab;
+    if (nextTab === 'ntfy') void loadWebAlerts?.();
     subnav.querySelectorAll<HTMLButtonElement>('[data-rules-tab]').forEach((b) => {
       const selected = b.dataset.rulesTab === nextTab;
       b.classList.toggle('is-active', selected);
@@ -744,6 +771,10 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
     });
     layoutEl.classList.toggle('is-single-col', nextTab !== 'alerts');
   });
+
+  if (isTeamWeb() && document.documentElement.dataset.teamAccess === 'readonly') {
+    shell.querySelector<HTMLElement>('#rules-pane-drivers')?.setAttribute('inert', '');
+  }
 
   const currentSettings = (): DispatchSettings => state.snapshot?.data.settings ?? s;
 
@@ -978,22 +1009,24 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
       reuse_hour_pairs: cur.reuse_hour_pairs,
       retention_days: cur.retention_days,
       driver_rules: readDriverRules(),
-      ...readNtfy(),
+      ...(!isTeamWeb() ? readNtfy() : {}),
       ...readAlertSettings(),
       ...override,
     };
   };
 
-  const saveNow = async (override?: Partial<DispatchSettings>): Promise<void> => {
+  const saveNow = async (override?: Partial<DispatchSettings>): Promise<boolean> => {
     setAutosavePill(shell, 'Saving...', 'saving');
     const next = buildNextSettings(override);
     const ok = await doUpdateSettings(next, { silent: true });
     if (ok) {
       lastShellSettingsRev = state.snapshot?.data.revision ?? lastShellSettingsRev;
+      lastShellPreferencesRev = state.snapshot?.preferences_revision;
       setAutosavePill(shell, 'Saved', 'saved');
     } else {
       setAutosavePill(shell, 'Save failed', 'error');
     }
+    return ok;
   };
 
   const scheduleAutoSave = (delayMs = 250): void => {
@@ -1164,13 +1197,13 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
   });
 
   // Phone alerts (ntfy) auto-save + test button
-  const ntfyCard = shell.querySelector('#ntfy-card') as HTMLElement;
-  ntfyCard.addEventListener('input', (e) => {
+  const ntfyCard = shell.querySelector('#ntfy-card');
+  ntfyCard?.addEventListener('input', (e) => {
     const target = e.target as HTMLInputElement;
     if (target.type === 'checkbox' || target.tagName === 'SELECT') return;
     scheduleAutoSave(300);
   });
-  ntfyCard.addEventListener('change', (e) => {
+  ntfyCard?.addEventListener('change', (e) => {
     const target = e.target as HTMLElement;
     if ((target as HTMLInputElement).type === 'checkbox' || target.tagName === 'SELECT') {
       scheduleAutoSave(0);
@@ -1179,6 +1212,41 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
   shell.querySelector('#btn-ntfy-test')?.addEventListener('click', () => {
     const n = readNtfy();
     void doTestNtfy(n.ntfy_server_url, n.ntfy_topic, n.ntfy_priority);
+  });
+
+  // Assignment history retention (1 to 3650 days; reducing it prunes data on save).
+  shell.querySelector<HTMLInputElement>('#history-retention-days')?.addEventListener('change', async (e) => {
+    const input = e.target as HTMLInputElement;
+    const error = shell.querySelector<HTMLElement>('#history-retention-error');
+    const raw = input.value.trim();
+    const parsed = Number(raw);
+    if (!raw || !Number.isInteger(parsed) || parsed < 1 || parsed > 3650) {
+      input.value = String(lastSavedRetentionDays);
+      if (error) error.textContent = 'Enter a whole number from 1 to 3650; the previous value was kept.';
+      return;
+    }
+    const days = parsed;
+    if (days === lastSavedRetentionDays) {
+      if (error) error.textContent = '';
+      return;
+    }
+    if (days < lastSavedRetentionDays && !window.confirm(
+      `Lowering retention from ${lastSavedRetentionDays} to ${days} days will permanently prune older schedule history when saved. Continue?`
+    )) {
+      input.value = String(lastSavedRetentionDays);
+      if (error) error.textContent = 'No change made.';
+      return;
+    }
+    if (error) error.textContent = '';
+    const ok = await saveNow({ retention_days: days });
+    if (ok) {
+      lastSavedRetentionDays = days;
+    } else {
+      const current = state.snapshot?.data.settings.retention_days ?? lastSavedRetentionDays;
+      lastSavedRetentionDays = current;
+      input.value = String(current);
+      if (error) error.textContent = 'Save failed. The saved value was restored.';
+    }
   });
 
   // Reduce motion toggle
@@ -1222,6 +1290,7 @@ function mountRulesShell(container: HTMLElement): HTMLElement {
   });
 
   lastShellSettingsRev = snap.data.revision;
+  lastShellPreferencesRev = snap.preferences_revision;
   lastSystemBackupsSig = `${state.backupsLoading}|${state.backups.join('\x01')}`;
   lastSystemUpdateSig = `${state.updateBusy}|${state.updateInfo?.available ?? ''}|${state.updateInfo?.latest_version ?? ''}|${state.appVersion}`;
   refreshLiveReaction();
@@ -1258,8 +1327,9 @@ function updateRulesView(shell: HTMLElement): void {
   const activeTag = document.activeElement?.tagName ?? '';
   const isEditingField =
     activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
-  if (snap.data.revision !== lastShellSettingsRev && !isEditingField) {
+  if ((snap.data.revision !== lastShellSettingsRev || snap.preferences_revision !== lastShellPreferencesRev) && !isEditingField) {
     lastShellSettingsRev = snap.data.revision;
+    lastShellPreferencesRev = snap.preferences_revision;
     const s = snap.data.settings;
     const alertListEl = shell.querySelector('#alert-config-list');
     if (alertListEl) alertListEl.innerHTML = alertRowsHtml(s);
@@ -1293,6 +1363,11 @@ function updateRulesView(shell: HTMLElement): void {
     if (ntfyPrio) ntfyPrio.value = String([3, 4, 5].includes(Number(s.ntfy_priority)) ? Number(s.ntfy_priority) : 5);
     const ntfyServer = shell.querySelector<HTMLInputElement>('#ntfy-server');
     if (ntfyServer) ntfyServer.value = s.ntfy_server_url || 'https://ntfy.sh';
+    const retentionInput = shell.querySelector<HTMLInputElement>('#history-retention-days');
+    if (retentionInput) {
+      retentionInput.value = String(s.retention_days);
+      lastSavedRetentionDays = s.retention_days;
+    }
   }
 
   // Update subtitle text in Live Board Reaction if row count changed
@@ -1320,6 +1395,9 @@ export function renderRulesView(container: HTMLElement): void {
   let shell = container.querySelector('[data-rules-shell="1"]') as HTMLElement | null;
   if (!shell) {
     shell = mountRulesShell(container);
+    shell.querySelector('#rules-team-sync')?.addEventListener('click', () =>
+      window.dispatchEvent(new Event('yardshift:open-team')),
+    );
     return;
   }
   updateRulesView(shell);

@@ -197,6 +197,9 @@ pub fn spawn_arrival_watcher(app_handle: tauri::AppHandle) {
                 let Ok(inner) = state.lock_inner() else {
                     continue;
                 };
+                if inner.team.is_some() {
+                    continue;
+                }
                 inner.data.settings.clone()
             };
             let (today, now_min, tz_abbr) =
@@ -214,6 +217,9 @@ pub fn spawn_arrival_watcher(app_handle: tauri::AppHandle) {
                 let Ok(inner) = state.lock_inner() else {
                     continue;
                 };
+                if inner.team.is_some() {
+                    continue;
+                }
                 inner
                     .data
                     .days

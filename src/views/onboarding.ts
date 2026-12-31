@@ -1,12 +1,13 @@
 // Empty-state onboarding view ("Set up your yard").
 
 import { isTauriRuntime } from '../api';
+import { isTeamWeb } from '../team-web-api';
 import { openBulkPasteTrucksModal, openTruckModal } from '../components/modals';
 import { icon } from '../icons';
 import { loadFictionalPreview, setView } from '../state/store';
 
 export function renderOnboarding(container: HTMLElement): void {
-  const showPreviewLink = !isTauriRuntime();
+  const showPreviewLink = !isTauriRuntime() && !isTeamWeb();
 
   container.innerHTML = `
     <section class="panel" style="max-width:780px;margin:24px auto;">
@@ -16,7 +17,7 @@ export function renderOnboarding(container: HTMLElement): void {
         </div>
         <h1 class="empty-title" style="font-size:22px;letter-spacing:-0.02em;">Set up your yard</h1>
         <p class="empty-desc" style="max-width:460px;">
-          YardShift starts completely empty and stores your fleet locally. Add your trucks, paste a schedule, or import an existing v0.5 backup.
+          ${isTeamWeb() ? 'This shared workspace starts empty. Add your trucks or paste a schedule to get started.' : 'YardShift starts completely empty and stores your fleet locally. Add your trucks, paste a schedule, or import an existing v0.5 backup.'}
         </p>
 
         <div class="cards-grid" style="width:100%;margin-top:16px;text-align:left;">
@@ -86,6 +87,7 @@ export function renderOnboarding(container: HTMLElement): void {
   container.querySelector('#ob-import-v05')?.addEventListener('click', () => {
     setView('rules');
     setTimeout(() => {
+      document.querySelector<HTMLButtonElement>('[data-rules-tab=system]')?.click();
       document.getElementById('legacy-import-card')?.scrollIntoView({ behavior: 'smooth' });
     }, 60);
   });

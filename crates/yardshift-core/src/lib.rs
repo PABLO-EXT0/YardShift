@@ -32,6 +32,8 @@ pub use solver::{
     IssueSeverity, RowIssue,
 };
 pub use storage::{
-    list_backups, load_fleet_data, restore_backup, save_with_backup, trim_days, write_atomic,
-    MAX_BACKUPS,
+    list_backups, load_fleet_data, remember_driver_names, restore_backup, save_with_backup,
+    trim_days, write_atomic, MAX_BACKUPS,
 };
+
+pub mod board;

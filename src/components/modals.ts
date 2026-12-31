@@ -72,7 +72,7 @@ export function closeOverlay(): void {
   if (root) root.innerHTML = '';
 }
 
-function mountOverlay(html: string, onMount: (root: HTMLElement) => void): void {
+export function mountOverlay(html: string, onMount: (root: HTMLElement) => void): void {
   closeOverlay();
   const root = getOverlayRoot();
   root.innerHTML = html;
@@ -93,7 +93,7 @@ function mountOverlay(html: string, onMount: (root: HTMLElement) => void): void 
 
 type ModalIconTone = 'sky' | 'amber' | 'danger' | 'mint';
 
-function modalHeaderHtml(opts: {
+export function modalHeaderHtml(opts: {
   id: string;
   title: string;
   subtitle?: string;
@@ -229,6 +229,24 @@ export function openRowComposerModal(options: RowComposerOptions): void {
   const afterIdx = (options.insertAfterIndex ?? state.selectedRowIndex) ?? snap.rows.length - 1;
   const afterName = hasSelectedAfter ? snap.rows[afterIdx]?.name || `Row ${afterIdx + 1}` : '';
 
+  // The driver rules and assignment history are workspace-shared. Reuse those
+  // names here so everyone gets the same lightweight profile suggestions.
+  const knownDrivers = new Map<string, string>();
+  const rememberDriver = (name: string): void => {
+    const trimmed = name.trim().replace(/\s+/g, ' ');
+    if (!trimmed) return;
+    const key = trimmed.normalize('NFKC').toLocaleLowerCase();
+    if (!knownDrivers.has(key)) knownDrivers.set(key, trimmed);
+  };
+  for (const rule of snap.data.settings.driver_rules) rememberDriver(rule.driver_name);
+  for (const name of snap.data.driver_names ?? []) rememberDriver(name);
+  for (const day of Object.values(snap.data.days)) {
+    for (const row of day.rows) rememberDriver(row.name);
+  }
+  for (const row of snap.rows) rememberDriver(row.name);
+  for (const carryover of snap.carryover_rows) rememberDriver(carryover.row.name);
+  const driverNames = [...knownDrivers.values()].sort((a, b) => a.localeCompare(b));
+
   const html = `
     <div class="modal-backdrop" data-close-backdrop>
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="row-modal-title">
@@ -243,9 +261,10 @@ export function openRowComposerModal(options: RowComposerOptions): void {
         <form id="row-composer-form">
           <div class="modal-body">
             <div class="form-grid">
-              <label class="field">
+              <label class="field ys-driver-autocomplete">
                 <span class="field-label">Driver name</span>
-                <input class="input" name="name" type="text" placeholder="e.g. Jordan Rivera" value="${escapeHtml(base.name ?? '')}" autocomplete="off" required />
+                <input class="input" name="name" type="text" placeholder="e.g. Jordan Rivera" value="${escapeHtml(base.name ?? '')}" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="driver-name-options" required />
+                <ul class="ys-driver-options" id="driver-name-options" role="listbox" aria-label="Matching drivers" hidden></ul>
               </label>
               <label class="field">
                 <span class="field-label">Arrival time</span>
@@ -324,10 +343,58 @@ export function openRowComposerModal(options: RowComposerOptions): void {
 
     const form = root.querySelector('#row-composer-form') as HTMLFormElement;
     const nameInput = form.querySelector('input[name="name"]') as HTMLInputElement;
+    const nameOptions = form.querySelector<HTMLUListElement>('#driver-name-options')!;
     const routeInput = form.querySelector('input[name="route"]') as HTMLInputElement;
     const priorityCheckbox = form.querySelector('input[name="priority_tour"]') as HTMLInputElement;
     const truckSelect = form.querySelector('#row-truck-select') as HTMLSelectElement;
     const priorityHint = form.querySelector('#route-priority-hint') as HTMLElement;
+
+    let activeDriverOption = -1;
+    const closeDriverOptions = (): void => {
+      nameOptions.hidden = true;
+      nameOptions.replaceChildren();
+      nameInput.setAttribute('aria-expanded', 'false');
+      nameInput.removeAttribute('aria-activedescendant');
+      activeDriverOption = -1;
+    };
+    const chooseDriver = (name: string): void => {
+      nameInput.value = name;
+      closeDriverOptions();
+      refreshTruckChoices();
+    };
+    const renderDriverOptions = (): void => {
+      const query = nameInput.value.trim().replace(/\s+/g, ' ').normalize('NFKC').toLocaleLowerCase();
+      activeDriverOption = -1;
+      if (!query) {
+        closeDriverOptions();
+        return;
+      }
+      const matches = driverNames
+        .filter((name) => name.normalize('NFKC').toLocaleLowerCase().includes(query))
+        .slice(0, 8);
+      if (!matches.length) {
+        closeDriverOptions();
+        return;
+      }
+      nameOptions.innerHTML = matches.map((name, index) =>
+        `<li class="ys-driver-option" id="driver-name-option-${index}" role="option" aria-selected="false" data-driver-name="${escapeHtml(name)}">${escapeHtml(name)}</li>`
+      ).join('');
+      nameOptions.hidden = false;
+      nameInput.setAttribute('aria-expanded', 'true');
+      nameInput.removeAttribute('aria-activedescendant');
+    };
+    const setActiveDriverOption = (index: number): void => {
+      const options = [...nameOptions.querySelectorAll<HTMLElement>('[role="option"]')];
+      if (!options.length) return;
+      activeDriverOption = (index + options.length) % options.length;
+      options.forEach((option, i) => {
+        const active = i === activeDriverOption;
+        option.setAttribute('aria-selected', String(active));
+        option.classList.toggle('is-active', active);
+      });
+      nameInput.setAttribute('aria-activedescendant', options[activeDriverOption].id);
+      options[activeDriverOption].scrollIntoView({ block: 'nearest' });
+    };
 
     let priorityTouched = Boolean(base.priority_tour);
     const refreshTruckChoices = (): void => {
@@ -347,7 +414,36 @@ export function openRowComposerModal(options: RowComposerOptions): void {
       refreshTruckChoices();
     });
 
+    nameInput.addEventListener('input', () => {
+      renderDriverOptions();
+      refreshTruckChoices();
+    });
     nameInput.addEventListener('change', refreshTruckChoices);
+    nameInput.addEventListener('keydown', (event) => {
+      if (nameOptions.hidden) return;
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        setActiveDriverOption(activeDriverOption + 1);
+      } else if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        setActiveDriverOption(activeDriverOption < 0 ? 0 : activeDriverOption - 1);
+      } else if (event.key === 'Enter') {
+        event.preventDefault();
+        const active = nameOptions.querySelector<HTMLElement>(`#driver-name-option-${Math.max(activeDriverOption, 0)}`);
+        if (active?.dataset.driverName) chooseDriver(active.dataset.driverName);
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        closeDriverOptions();
+      }
+    });
+    nameOptions.addEventListener('pointerdown', (event) => {
+      const option = (event.target as HTMLElement).closest<HTMLElement>('[data-driver-name]');
+      if (!option?.dataset.driverName) return;
+      event.preventDefault();
+      chooseDriver(option.dataset.driverName);
+    });
+    nameInput.addEventListener('blur', () => window.setTimeout(closeDriverOptions, 120));
 
     routeInput.addEventListener('input', () => {
       const matches = matchesPriorityRegex(
@@ -1266,6 +1362,7 @@ export function openQrSyncModal(): void {
           <div id="qr-action-panel" hidden></div>
         </div>
         <div class="modal-footer">
+          <button type="button" class="btn btn-sm" id="btn-open-team-sync">Team Sync</button>
           <button type="button" class="btn btn-ghost" data-close-modal>Close</button>
         </div>
       </div>
@@ -1273,6 +1370,9 @@ export function openQrSyncModal(): void {
   `;
 
   mountOverlay(html, (root) => {
+    root.querySelector('#btn-open-team-sync')?.addEventListener('click', () =>
+      window.dispatchEvent(new Event('yardshift:open-team')),
+    );
     let mediaStream: MediaStream | null = null;
     let scanRaf: number | null = null;
     let pollTimer: number | null = null;

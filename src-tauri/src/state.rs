@@ -12,6 +12,7 @@ use yardshift_sync::{
 pub const MAX_UNDO_SNAPSHOTS: usize = 30;
 
 pub struct InnerState {
+    pub team: Option<crate::team::Session>,
     pub data: FleetData,
     pub undo_stack: Vec<FleetData>,
     pub identity: DeviceIdentity,
@@ -34,6 +35,9 @@ pub struct AppState {
     pub data_path: PathBuf,
     pub identity_path: PathBuf,
     pub peers_path: PathBuf,
+    pub team_path: PathBuf,
+    pub team_gate: tokio::sync::Mutex<()>,
+    pub team_notify: tokio::sync::Notify,
     pub device_name: String,
     pub inner: Mutex<InnerState>,
     pub sync_server: tokio::sync::Mutex<Option<SyncServerHandle>>,
@@ -50,7 +54,9 @@ impl AppState {
         let identity_path = data_dir.join("device_identity.json");
         let peers_path = data_dir.join("paired_peers.json");
 
-        let data = if data_path.exists() {
+        let team_path = data_dir.join("private-team.json");
+        let team = crate::team::Session::load(&team_path)?;
+        let personal_data = if data_path.exists() {
             load_fleet_data(&data_path).map_err(|e| format!("Failed to load fleet.json: {e}"))?
         } else {
             FleetData::empty()
@@ -71,15 +77,23 @@ impl AppState {
             last_synced_at: None,
         };
 
-        let initial_rev = data.revision;
+        let initial_rev = personal_data.revision;
+        let data = team
+            .as_ref()
+            .map(|session| session.data().clone())
+            .unwrap_or(personal_data);
         Ok(Self {
             data_dir,
             data_path,
             identity_path,
             peers_path,
+            team_path,
+            team_gate: tokio::sync::Mutex::new(()),
+            team_notify: tokio::sync::Notify::new(),
             device_name,
             inner: Mutex::new(InnerState {
                 data,
+                team,
                 undo_stack: Vec::new(),
                 identity,
                 peers,
@@ -111,6 +125,21 @@ impl AppState {
             .map_err(|e| format!("Failed to save fleet data: {e}"))
     }
 
+    /// Personal saves keep the original local file/backup behavior. Team saves
+    /// queue an independent, durable snapshot and never touch fleet.json.
+    pub fn persist_active(&self, inner: &mut InnerState) -> Result<(), String> {
+        match inner.team.as_mut() {
+            Some(team) => team.stage(&mut inner.data, &self.team_path),
+            None => self.persist_data(&mut inner.data),
+        }
+    }
+
+    pub fn is_team(&self) -> bool {
+        self.lock_inner()
+            .map(|inner| inner.team.is_some())
+            .unwrap_or(true)
+    }
+
     /// Saves a pre-operation backup snapshot of the current on-disk or in-memory dataset
     /// before applying a destructive/remote change (such as `sync_now`).
     pub fn backup_before_sync(&self, current: &FleetData) -> Result<(), String> {
@@ -123,6 +152,10 @@ impl AppState {
     }
 
     pub async fn sync_data_to_server(&self, latest: FleetData) {
+        if self.is_team() {
+            self.team_notify.notify_one();
+            return;
+        }
         self.sync_data_to_server_quiet(latest).await;
         self.request_auto_sync();
     }

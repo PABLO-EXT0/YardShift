@@ -18,3 +18,6 @@ pub use server::{
     SyncChallengeResponse, SyncRequest, SyncResponse, SyncServerConfig, SyncServerHandle,
     SyncState, DEFAULT_SYNC_PORT,
 };
+
+pub mod team;
+pub mod team_service;
