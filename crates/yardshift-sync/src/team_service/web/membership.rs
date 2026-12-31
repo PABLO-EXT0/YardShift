@@ -75,7 +75,8 @@ mod tests {
             for target in roles {
                 assert_eq!(
                     can_view_account(actor, target),
-                    actor == Role::Owner || (actor == Role::TeamAdmin && target == Role::Dispatcher)
+                    actor == Role::Owner
+                        || (actor == Role::TeamAdmin && target == Role::Dispatcher)
                 );
                 assert_eq!(
                     can_manage_account(actor, target),

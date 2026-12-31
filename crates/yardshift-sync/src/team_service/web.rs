@@ -551,15 +551,10 @@ async fn add_account(
         },
         request.role,
     )?;
-    if next
-        .web
-        .users
-        .values()
-        .any(|a| {
-            (membership::can_view_account(actor.role, a.member.role) || a.member.id == actor.id)
-                && a.member.name.eq_ignore_ascii_case(&member.name)
-        })
-    {
+    if next.web.users.values().any(|a| {
+        (membership::can_view_account(actor.role, a.member.role) || a.member.id == actor.id)
+            && a.member.name.eq_ignore_ascii_case(&member.name)
+    }) {
         return Err(ApiError::conflict());
     }
     let code = token();
