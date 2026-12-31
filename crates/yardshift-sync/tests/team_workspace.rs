@@ -323,8 +323,7 @@ async fn legacy_audit_entries_receive_persisted_stable_ids_on_open() {
     let persisted_again: serde_json::Value =
         serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(
-        persisted_again["audit"],
-        migrated["audit"],
+        persisted_again["audit"], migrated["audit"],
         "opening again must preserve the migrated IDs"
     );
     let _ = owner;
