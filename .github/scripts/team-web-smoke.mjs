@@ -238,6 +238,8 @@ try {
     fleet: {
       'TRK-101': { make: 'Fixture Truck', sleep: false, status: 'Active', geo: true, note: '' },
       'SLP-201': { make: 'Fixture Sleeper', sleep: true, status: 'On hold', geo: false, note: 'Fixture service' },
+      'DAY-302': { make: 'Fixture Daycab', sleep: false, status: 'Active', geo: true },
+      'SLP-301': { make: 'Fixture Sleeper', sleep: true, status: 'Active', geo: false },
     },
     days: { [priorDate]: [
       { name: 'Fixture Driver', truck: 'TRK-101', time: '05:00', route: 'Solo 2', cycle: 'OK', solo: true, lock: true, exception: '' },
@@ -250,7 +252,7 @@ try {
     kind: 'preview_initial_import', json: initialImportFixture,
   });
   assert.equal(importPreview.status, 200, 'Owner must be able to preview the initial import.');
-  assert.equal(importPreview.body.trucks, 2);
+  assert.equal(importPreview.body.trucks, 4);
   assert.equal(importPreview.body.days, 1);
   assert.equal(importPreview.body.rows, 3);
   const nonOwnerPreview = await sameOriginJson(dispatch.page, '/web/read', 'POST', {
@@ -294,7 +296,7 @@ try {
     json: initialImportFixture, confirmed: true,
   });
   assert.equal(imported.status, 200, 'Owner must be able to import fixture data into an empty workspace.');
-  assert.equal(Object.keys(imported.body.data.fleet).length, 2);
+  assert.equal(Object.keys(imported.body.data.fleet).length, 4);
   assert.deepEqual(imported.body.data.settings, emptyBoard.body.data.settings, 'Importing fleet and rows must not replace the recovery account’s web preferences or previously saved driver rules.');
   assert.equal(imported.body.preferences_revision, emptyBoard.body.preferences_revision);
   assert.equal((await preferenceBoard(dispatch.page)).body.data.settings.preferred_priority_tag_or_prefix, 'FIXTURE-DISPATCH');
@@ -311,6 +313,13 @@ try {
   assert.equal(before.status, 200);
   assert.ok(before.body.carryover_rows.some(entry => entry.origin_date === priorDate && entry.row.truck === 'TRK-101'), 'Yesterday’s Solo 2 must appear on the board without a date marker entered on the route.');
   assert.ok(!before.body.spares.includes('TRK-101'), 'The carried-over truck must not appear as a spare.');
+  const expectedSpares = 'Daycabs\n------\nDAY-302 [Geotab issue]\n\nSleepers\n------\nSLP-301';
+  for (const page of [owner, dispatch.page]) {
+    const copied = await sameOriginJson(page, '/web/read', 'POST', { kind: 'copy_spares', date });
+    assert.equal(copied.status, 200);
+    assert.equal(copied.body, expectedSpares, 'Every account gets the same grouped spare format, excluding held and carryover trucks.');
+  }
+
   const reserved = await sameOriginJson(dispatch.page, '/web/action', 'POST', {
     date, revision: before.body.data.revision, kind: 'add_assignment_row',
     row: { name: 'Fictional CI Reserve Check', truck: 'TRK-101', time: '08:00', route: 'Local' },
@@ -331,6 +340,10 @@ try {
   await secondDevice.page.locator('#team-web-auth').waitFor({ state: 'detached' });
   await secondDevice.page.locator('[data-nav-view="board"]').click();
   await secondDevice.page.locator('#board-list').getByText('Fictional CI Driver', { exact: true }).waitFor({ state: 'visible' });
+  await secondDevice.page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+  await secondDevice.page.locator('#btn-copy-spares').click();
+  await secondDevice.page.waitForFunction(async expected => (await navigator.clipboard.readText()) === expected, expectedSpares);
+
   await secondDevice.page.locator('#btn-add-row').click();
   const driverInput = secondDevice.page.locator('#row-composer-form input[name="name"]');
   await driverInput.fill('fictional ci');

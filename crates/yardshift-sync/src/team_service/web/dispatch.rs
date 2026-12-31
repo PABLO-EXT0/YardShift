@@ -1,12 +1,12 @@
 use super::*;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use yardshift_core::board::{
     build_day_view, is_reserved_carryover_truck, legacy_matches, normalize_row, parse_mode,
     previous_day_solo2_rows, previous_day_solo2_starts, recent_days_rows, touch_day, validate_date,
 };
 use yardshift_core::{
-    can_reuse_pair, check_truck_eligibility, format_copy_trucks, format_spare_list,
+    can_reuse_pair, check_truck_eligibility, format_copy_trucks, free_spares,
     import_legacy_v05_json, parse_issue_report_detailed, parse_sheet,
     plan_assignments_with_context, spare_choices, AssignmentRow, DispatchSettings, Truck,
     TruckStatus,
@@ -705,6 +705,31 @@ fn ensure_not_reserved(data: &FleetData, key: &str, truck: &str) -> Result<(), S
     Ok(())
 }
 
+/// Team clipboard format; independent of each member's personal issue-label settings.
+fn format_web_spare_list(fleet: &BTreeMap<String, Truck>, rows: &[AssignmentRow]) -> String {
+    let spares = free_spares(rows, fleet);
+    if spares.is_empty() {
+        return "No spare trucks available.".to_string();
+    }
+    let mut daycabs = vec!["Daycabs".to_string(), "------".to_string()];
+    let mut sleepers = vec!["Sleepers".to_string(), "------".to_string()];
+    for id in spares {
+        let truck = &fleet[&id];
+        let list = if truck.is_sleeper {
+            &mut sleepers
+        } else {
+            &mut daycabs
+        };
+        let line = if truck.flagged {
+            format!("{id} [Geotab issue]")
+        } else {
+            id
+        };
+        list.push(line);
+    }
+    format!("{}\n\n{}", daycabs.join("\n"), sleepers.join("\n"))
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Read {
@@ -758,11 +783,7 @@ async fn read(
             &data.settings
         )),
         Read::CopyTrucks { date } => json!(format_copy_trucks(&rows(&date, false)?)),
-        Read::CopySpares { date } => json!(format_spare_list(
-            &data.fleet,
-            &rows(&date, true)?,
-            &data.settings
-        )),
+        Read::CopySpares { date } => json!(format_web_spare_list(&data.fleet, &rows(&date, true)?)),
         Read::PreviewImportIssues { text } => {
             let (_, changes, reactivations, stats) =
                 parse_issue_report_detailed(&text, &data.fleet, &data.settings, &HashSet::new())
@@ -777,6 +798,33 @@ async fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn team_spare_clipboard_groups_only_available_units_and_geotab_notes() {
+        let mut daycab = Truck::new("T-20", "Fixture Make A", false);
+        daycab.flagged = true;
+        daycab.tags.push("private tag".into());
+        let sleeper = Truck::new("T-10", "Fixture Make B", true);
+        let mut held = Truck::new("T-30", "Fixture Make B", true);
+        held.status = TruckStatus::OnHold;
+        let assigned = Truck::new("T-40", "Fixture Make C", false);
+        let fleet = [daycab, sleeper, held, assigned]
+            .into_iter()
+            .map(|t| (t.id.clone(), t))
+            .collect::<BTreeMap<_, _>>();
+        let rows = [AssignmentRow {
+            truck: "T-40".into(),
+            ..Default::default()
+        }];
+        assert_eq!(
+            format_web_spare_list(&fleet, &rows),
+            "Daycabs\n------\nT-20 [Geotab issue]\n\nSleepers\n------\nT-10"
+        );
+        assert_eq!(
+            format_web_spare_list(&BTreeMap::new(), &[]),
+            "No spare trucks available."
+        );
+    }
 
     #[test]
     fn legacy_preview_preserves_team_retention_and_discards_outdated_days() {

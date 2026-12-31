@@ -1050,6 +1050,10 @@ async function copyWithFallback(
     }
     return;
   }
+  if (isTeamWeb() && noun === 'spare') {
+    showToast('Copied spare list to clipboard', 'accent');
+    return;
+  }
   const count = text.split('\n').filter((l) => l.trim().length > 0).length;
   showToast(`Copied ${count} ${noun}${count === 1 ? '' : 's'} to clipboard`, 'accent');
 }
