@@ -278,3 +278,54 @@ async fn two_device_shift_handoff_safe_viewer_stale_draft_and_restart() {
         .any(|entry| entry.revision == published.revision));
     stop_server(restarted).await;
 }
+
+
+#[tokio::test]
+async fn legacy_audit_entries_receive_persisted_stable_ids_on_open() {
+    let scratch = Scratch::new();
+    let path = scratch.0.join("workspace.json");
+    let fixture = start(path.clone(), Some(SETUP)).await;
+    let owner = fixture
+        .0
+        .create(
+            SETUP,
+            &CreateWorkspace {
+                workspace: "Fixture audit migration".into(),
+                identity: device("Fixture owner", "Laptop"),
+                initial: Some(FleetData::empty()),
+                retention_days: 365,
+            },
+        )
+        .await
+        .unwrap();
+    stop_server(fixture).await;
+
+    let mut stored: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let entries = stored["audit"].as_array_mut().unwrap();
+    assert!(!entries.is_empty());
+    for entry in entries {
+        entry.as_object_mut().unwrap().remove("id");
+    }
+    fs::write(&path, serde_json::to_vec(&stored).unwrap()).unwrap();
+
+    let migrated_service = TeamService::open(path.clone(), None).expect("migrate legacy audit IDs");
+    drop(migrated_service);
+    let migrated: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let entries = migrated["audit"].as_array().unwrap();
+    let ids: std::collections::BTreeSet<_> = entries
+        .iter()
+        .map(|entry| entry["id"].as_str().expect("audit entry ID").to_owned())
+        .collect();
+    assert_eq!(ids.len(), entries.len(), "migrated audit IDs must be unique");
+    assert!(ids.iter().all(|id| id.len() == 24), "IDs must be stable opaque tokens");
+
+    let _reopened = TeamService::open(path.clone(), None).expect("reopen migrated workspace");
+    let persisted_again: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        persisted_again["audit"],
+        migrated["audit"],
+        "opening again must preserve the migrated IDs"
+    );
+    let _ = owner;
+}
