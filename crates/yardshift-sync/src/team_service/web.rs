@@ -1,5 +1,8 @@
 use super::*;
-use argon2::{password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString}, Argon2};
+use argon2::{
+    password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+    Argon2,
+};
 use axum::body::Body;
 use axum::http::{header::HeaderName, HeaderValue};
 
@@ -26,7 +29,8 @@ mod password_migration_tests {
                 "member_id":"member-1","device":"existing-browser","expires_at":"2099-01-01T00:00:00Z"
             }}
         });
-        let migrated: Accounts = serde_json::from_value(legacy).expect("legacy Accounts shape must load");
+        let migrated: Accounts =
+            serde_json::from_value(legacy).expect("legacy Accounts shape must load");
         let account = migrated.users.get("member-1").expect("member preserved");
         assert_eq!(account.code_hash, "legacy-code-digest");
         assert!(account.recovery_enabled);
@@ -84,7 +88,9 @@ struct Account {
     recovery_enabled: bool,
 }
 
-fn default_true() -> bool { true }
+fn default_true() -> bool {
+    true
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 struct PasswordChallenge {
@@ -160,7 +166,10 @@ pub fn router(service: TeamService, dist: PathBuf, origin: String) -> io::Result
         .route("/web/admin", get(admin).post(add_account))
         .route("/web/admin/:id", axum::routing::delete(revoke_account))
         .route("/web/admin/:id/rotate", post(rotate_account))
-        .route("/web/admin/:id/recovery", axum::routing::delete(disable_recovery))
+        .route(
+            "/web/admin/:id/recovery",
+            axum::routing::delete(disable_recovery),
+        )
         .route("/web/audit", get(web_audit))
         .merge(dispatch::routes())
         .merge(notifications::routes())
@@ -316,7 +325,8 @@ fn set_cookie(response: Response, secret: &str, max_age: i64) -> Response {
 }
 
 fn set_named_cookie(mut response: Response, name: &str, secret: &str, max_age: i64) -> Response {
-    let cookie = format!("{name}={secret}; Path=/; Max-Age={max_age}; HttpOnly; Secure; SameSite=Strict");
+    let cookie =
+        format!("{name}={secret}; Path=/; Max-Age={max_age}; HttpOnly; Secure; SameSite=Strict");
     if let Ok(value) = HeaderValue::from_str(&cookie) {
         response.headers_mut().append(header::SET_COOKIE, value);
     }
@@ -350,9 +360,14 @@ fn add_session(workspace: &mut Workspace, member_id: &str, device: String) -> St
 }
 
 fn source_ip(headers: &HeaderMap) -> String {
-    headers.get("x-real-ip").and_then(|v| v.to_str().ok())
-        .filter(|value| !value.is_empty() && value.len() <= 64 && value.bytes().all(|b| b.is_ascii_graphic()))
-        .unwrap_or("unknown").to_owned()
+    headers
+        .get("x-real-ip")
+        .and_then(|v| v.to_str().ok())
+        .filter(|value| {
+            !value.is_empty() && value.len() <= 64 && value.bytes().all(|b| b.is_ascii_graphic())
+        })
+        .unwrap_or("unknown")
+        .to_owned()
 }
 
 async fn limit_bucket(
@@ -377,9 +392,17 @@ async fn limit_bucket(
         }
         throttle.auth_global_requests >= AUTH_ATTEMPTS_GLOBAL
     };
-    throttle.auth.retain(|_, (start, _)| now.duration_since(*start).as_secs() < AUTH_WINDOW_SECS);
-    if global_exceeded { return Err(ApiError(StatusCode::TOO_MANY_REQUESTS)); }
-    if throttle.auth.get(&ip_key).is_some_and(|(_, attempts)| *attempts >= AUTH_ATTEMPTS_PER_IP) {
+    throttle
+        .auth
+        .retain(|_, (start, _)| now.duration_since(*start).as_secs() < AUTH_WINDOW_SECS);
+    if global_exceeded {
+        return Err(ApiError(StatusCode::TOO_MANY_REQUESTS));
+    }
+    if throttle
+        .auth
+        .get(&ip_key)
+        .is_some_and(|(_, attempts)| *attempts >= AUTH_ATTEMPTS_PER_IP)
+    {
         return Err(ApiError(StatusCode::TOO_MANY_REQUESTS));
     }
     if throttle.auth.len() >= 1024 && !throttle.auth.contains_key(&ip_key) {
@@ -404,53 +427,122 @@ async fn limit_recovery(state: &WebState, headers: &HeaderMap) -> Result<(), Api
     limit_bucket(state, headers, "recovery", true).await
 }
 
-async fn password_hash(state: &WebState, password: String, salt: Vec<u8>) -> Result<String, ApiError> {
-    let permit = state.kdf.clone().acquire_owned().await.map_err(|_| ApiError::internal())?;
+async fn password_hash(
+    state: &WebState,
+    password: String,
+    salt: Vec<u8>,
+) -> Result<String, ApiError> {
+    let permit = state
+        .kdf
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| ApiError::internal())?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let salt = SaltString::encode_b64(&salt).map_err(|_| ApiError::internal())?;
-        Argon2::default().hash_password(password.as_bytes(), &salt)
-            .map(|hash| hash.to_string()).map_err(|_| ApiError::internal())
-    }).await.map_err(|_| ApiError::internal())?
+        Argon2::default()
+            .hash_password(password.as_bytes(), &salt)
+            .map(|hash| hash.to_string())
+            .map_err(|_| ApiError::internal())
+    })
+    .await
+    .map_err(|_| ApiError::internal())?
 }
 
-async fn password_matches(state: &WebState, password: String, encoded: String) -> Result<bool, ApiError> {
-    let permit = state.kdf.clone().acquire_owned().await.map_err(|_| ApiError::internal())?;
+async fn password_matches(
+    state: &WebState,
+    password: String,
+    encoded: String,
+) -> Result<bool, ApiError> {
+    let permit = state
+        .kdf
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| ApiError::internal())?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let parsed = PasswordHash::new(&encoded).map_err(|_| ApiError::internal())?;
-        Ok(Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok())
-    }).await.map_err(|_| ApiError::internal())?
+        Ok(Argon2::default()
+            .verify_password(password.as_bytes(), &parsed)
+            .is_ok())
+    })
+    .await
+    .map_err(|_| ApiError::internal())?
 }
 
 fn challenge_key(headers: &HeaderMap) -> Result<String, ApiError> {
-    headers.get(header::COOKIE).and_then(|v| v.to_str().ok()).and_then(|value| {
-        value.split(';').find_map(|part| {
-            let (name, value) = part.trim().split_once('=')?;
-            (name == RESET_COOKIE && value.len() == 43 && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)))
+    headers
+        .get(header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|value| {
+            value.split(';').find_map(|part| {
+                let (name, value) = part.trim().split_once('=')?;
+                (name == RESET_COOKIE
+                    && value.len() == 43
+                    && value
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)))
                 .then(|| digest(value))
+            })
         })
-    }).ok_or_else(ApiError::unauthorized)
+        .ok_or_else(ApiError::unauthorized)
 }
 
 #[derive(Serialize)]
-struct PasswordPrompt { needs_password: bool, member_name: String, code: Option<String> }
+struct PasswordPrompt {
+    needs_password: bool,
+    member_name: String,
+    code: Option<String>,
+}
 
 fn issue_challenge(next: &mut Workspace, id: &str, device: String) -> String {
     let secret = token();
-    next.web.password_challenges.retain(|_, challenge| challenge.expires_at > Utc::now() && challenge.member_id != id);
-    next.web.password_challenges.insert(digest(&secret), PasswordChallenge {
-        member_id: id.to_owned(), device, expires_at: Utc::now() + Duration::minutes(RESET_MINUTES),
-    });
+    next.web
+        .password_challenges
+        .retain(|_, challenge| challenge.expires_at > Utc::now() && challenge.member_id != id);
+    next.web.password_challenges.insert(
+        digest(&secret),
+        PasswordChallenge {
+            member_id: id.to_owned(),
+            device,
+            expires_at: Utc::now() + Duration::minutes(RESET_MINUTES),
+        },
+    );
     secret
 }
 
-fn prompt_response(state: &WebState, store: &mut Option<Workspace>, next: Workspace, id: &str, challenge: String, code: Option<String>) -> Result<Response, ApiError> {
-    let member_name = next.web.users.get(id).ok_or_else(ApiError::unauthorized)?.member.name.clone();
+fn prompt_response(
+    state: &WebState,
+    store: &mut Option<Workspace>,
+    next: Workspace,
+    id: &str,
+    challenge: String,
+    code: Option<String>,
+) -> Result<Response, ApiError> {
+    let member_name = next
+        .web
+        .users
+        .get(id)
+        .ok_or_else(ApiError::unauthorized)?
+        .member
+        .name
+        .clone();
     state.service.save(&next)?;
     *store = Some(next);
-    let response = Json(PasswordPrompt { needs_password: true, member_name, code }).into_response();
-    Ok(set_named_cookie(response, RESET_COOKIE, &challenge, RESET_MINUTES * 60))
+    let response = Json(PasswordPrompt {
+        needs_password: true,
+        member_name,
+        code,
+    })
+    .into_response();
+    Ok(set_named_cookie(
+        response,
+        RESET_COOKIE,
+        &challenge,
+        RESET_MINUTES * 60,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -475,8 +567,9 @@ async fn login(
         let workspace = store.as_ref().ok_or_else(ApiError::unauthorized)?;
         let key = digest(&request.code);
         workspace.web.users.iter().find_map(|(id, account)| {
-            (account.recovery_enabled && bool::from(account.code_hash.as_bytes().ct_eq(key.as_bytes())))
-                .then(|| id.clone())
+            (account.recovery_enabled
+                && bool::from(account.code_hash.as_bytes().ct_eq(key.as_bytes())))
+            .then(|| id.clone())
         })
     };
     if let Some(id) = recovery_id {
@@ -494,75 +587,136 @@ async fn login(
     let (id, password_hash) = {
         let salt = {
             let store = state.service.workspace.lock().await;
-            store.as_ref().and_then(|workspace| workspace.web.password_index_salt.clone())
+            store
+                .as_ref()
+                .and_then(|workspace| workspace.web.password_index_salt.clone())
                 .ok_or_else(ApiError::unauthorized)?
         };
         let lookup = password_hash(&state, request.code.clone(), salt.as_bytes().to_vec()).await?;
         let store = state.service.workspace.lock().await;
         let workspace = store.as_ref().ok_or_else(ApiError::unauthorized)?;
         let match_account = workspace.web.users.iter().find(|(_, account)| {
-            account.password_lookup.as_ref().is_some_and(|expected| bool::from(expected.as_bytes().ct_eq(lookup.as_bytes())))
+            account
+                .password_lookup
+                .as_ref()
+                .is_some_and(|expected| bool::from(expected.as_bytes().ct_eq(lookup.as_bytes())))
         });
         match match_account {
-            Some((id, account)) => (id.clone(), account.password_hash.clone().ok_or_else(ApiError::unauthorized)?),
+            Some((id, account)) => (
+                id.clone(),
+                account
+                    .password_hash
+                    .clone()
+                    .ok_or_else(ApiError::unauthorized)?,
+            ),
             None => return Err(ApiError::unauthorized()),
         }
     };
-    if !password_matches(&state, request.code, password_hash).await? { return Err(ApiError::unauthorized()); }
+    if !password_matches(&state, request.code, password_hash).await? {
+        return Err(ApiError::unauthorized());
+    }
     let mut store = state.service.workspace.lock().await;
     let mut next = store.as_ref().ok_or_else(ApiError::unauthorized)?.clone();
-    if !next.web.users.contains_key(&id) { return Err(ApiError::unauthorized()); }
+    if !next.web.users.contains_key(&id) {
+        return Err(ApiError::unauthorized());
+    }
     let cookie = add_session(&mut next, &id, device);
     publish_session(&state, &mut store, next, &cookie, None)
 }
 
 #[derive(Deserialize)]
-struct SetPassword { password: String, confirm: String }
+struct SetPassword {
+    password: String,
+    confirm: String,
+}
 
 fn weak_password(password: &str) -> bool {
     let normalized = password.to_ascii_lowercase();
-    matches!(normalized.as_str(), "000000" | "123456" | "111111" | "password" | "qwerty" | "12345678")
-        || password.chars().count() >= PASSWORD_MIN
-            && password.chars().all(|character| character == password.chars().next().unwrap_or('\0'))
+    matches!(
+        normalized.as_str(),
+        "000000" | "123456" | "111111" | "password" | "qwerty" | "12345678"
+    ) || password.chars().count() >= PASSWORD_MIN
+        && password
+            .chars()
+            .all(|character| character == password.chars().next().unwrap_or('\0'))
 }
 
 async fn set_password(
-    State(state): State<WebState>, headers: HeaderMap, Json(request): Json<SetPassword>,
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Json(request): Json<SetPassword>,
 ) -> Result<Response, ApiError> {
     same_origin(&state, &headers)?;
     let challenge = challenge_key(&headers)?;
     limit_recovery(&state, &headers).await?;
-    if request.password.chars().count() < PASSWORD_MIN || request.password.chars().count() > PASSWORD_MAX
+    if request.password.chars().count() < PASSWORD_MIN
+        || request.password.chars().count() > PASSWORD_MAX
         || request.password != request.confirm
-    { return Err(ApiError::bad()); }
-    if weak_password(&request.password) { return Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY)); }
+    {
+        return Err(ApiError::bad());
+    }
+    if weak_password(&request.password) {
+        return Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY));
+    }
     let (id, device, index_salt) = {
         let store = state.service.workspace.lock().await;
         let workspace = store.as_ref().ok_or_else(ApiError::unauthorized)?;
-        let pending = workspace.web.password_challenges.get(&challenge)
-            .filter(|item| item.expires_at > Utc::now()).ok_or_else(ApiError::unauthorized)?;
-        (pending.member_id.clone(), pending.device.clone(), workspace.web.password_index_salt.clone())
+        let pending = workspace
+            .web
+            .password_challenges
+            .get(&challenge)
+            .filter(|item| item.expires_at > Utc::now())
+            .ok_or_else(ApiError::unauthorized)?;
+        (
+            pending.member_id.clone(),
+            pending.device.clone(),
+            workspace.web.password_index_salt.clone(),
+        )
     };
     let index_salt = index_salt.unwrap_or_else(|| URL_SAFE_NO_PAD.encode(random_bytes::<16>()));
     let (hashed, lookup) = tokio::try_join!(
-        password_hash(&state, request.password.clone(), random_bytes::<16>().to_vec()),
+        password_hash(
+            &state,
+            request.password.clone(),
+            random_bytes::<16>().to_vec()
+        ),
         password_hash(&state, request.password, index_salt.as_bytes().to_vec()),
     )?;
     let mut store = state.service.workspace.lock().await;
     let mut next = store.as_ref().ok_or_else(ApiError::unauthorized)?.clone();
-    if !next.web.password_challenges.contains_key(&challenge) { return Err(ApiError::unauthorized()); }
-    if next.web.users.iter().any(|(other_id, account)| other_id != &id && account.password_lookup.as_ref().is_some_and(|old| bool::from(old.as_bytes().ct_eq(lookup.as_bytes())))) {
+    if !next.web.password_challenges.contains_key(&challenge) {
+        return Err(ApiError::unauthorized());
+    }
+    if next.web.users.iter().any(|(other_id, account)| {
+        other_id != &id
+            && account
+                .password_lookup
+                .as_ref()
+                .is_some_and(|old| bool::from(old.as_bytes().ct_eq(lookup.as_bytes())))
+    }) {
         return Err(ApiError::conflict());
     }
-    let pending = next.web.password_challenges.remove(&challenge).ok_or_else(ApiError::unauthorized)?;
-    if pending.expires_at <= Utc::now() { return Err(ApiError::unauthorized()); }
+    let pending = next
+        .web
+        .password_challenges
+        .remove(&challenge)
+        .ok_or_else(ApiError::unauthorized)?;
+    if pending.expires_at <= Utc::now() {
+        return Err(ApiError::unauthorized());
+    }
     next.web.password_index_salt = Some(index_salt);
-    let account = next.web.users.get_mut(&id).ok_or_else(ApiError::unauthorized)?;
+    let account = next
+        .web
+        .users
+        .get_mut(&id)
+        .ok_or_else(ApiError::unauthorized)?;
     account.password_hash = Some(hashed);
     account.password_lookup = Some(lookup);
     // Completing a new password or recovery reset revokes every older device
     // session; active legacy sessions remain untouched until this point.
-    next.web.sessions.retain(|_, session| session.member_id != id);
+    next.web
+        .sessions
+        .retain(|_, session| session.member_id != id);
     let cookie = add_session(&mut next, &id, device);
     let response = publish_session(&state, &mut store, next, &cookie, None)?;
     Ok(set_named_cookie(response, RESET_COOKIE, "", 0))
@@ -672,8 +826,13 @@ async fn recover(
     let device = label(&request.device)?;
     let mut store = state.service.workspace.lock().await;
     let mut next = store.as_ref().ok_or_else(ApiError::unauthorized)?.clone();
-    let owner = next.web.users.iter_mut().find(|(_, a)| a.member.role == Role::Owner)
-        .map(|(id, account)| (id.clone(), account)).ok_or_else(ApiError::unauthorized)?;
+    let owner = next
+        .web
+        .users
+        .iter_mut()
+        .find(|(_, a)| a.member.role == Role::Owner)
+        .map(|(id, account)| (id.clone(), account))
+        .ok_or_else(ApiError::unauthorized)?;
     let (id, owner) = owner;
     let mut actor = owner.member.clone();
     actor.device.clone_from(&device);
@@ -744,13 +903,21 @@ async fn admin(
             .web
             .users
             .values()
-            .map(|a| AccountSummary { member: a.member.clone(), has_password: a.password_hash.is_some(), recovery_enabled: a.recovery_enabled })
+            .map(|a| AccountSummary {
+                member: a.member.clone(),
+                has_password: a.password_hash.is_some(),
+                recovery_enabled: a.recovery_enabled,
+            })
             .collect(),
     ))
 }
 
 #[derive(Serialize)]
-struct AccountSummary { member: Member, has_password: bool, recovery_enabled: bool }
+struct AccountSummary {
+    member: Member,
+    has_password: bool,
+    recovery_enabled: bool,
+}
 
 #[derive(Deserialize)]
 struct NewAccount {
@@ -826,16 +993,14 @@ async fn rotate_account(
     let mut store = state.service.workspace.lock().await;
     let mut next = store.as_ref().ok_or_else(ApiError::unauthorized)?.clone();
     let actor = owner_web(&next, &headers)?;
-    let account = next
-        .web
-        .users
-        .get_mut(&id)
-        .ok_or_else(ApiError::missing)?;
+    let account = next.web.users.get_mut(&id).ok_or_else(ApiError::missing)?;
     let code = token();
     account.code_hash = digest(&code);
     account.recovery_enabled = true;
     let member = account.member.clone();
-    next.web.password_challenges.retain(|_, challenge| challenge.member_id != id);
+    next.web
+        .password_challenges
+        .retain(|_, challenge| challenge.member_id != id);
     record(
         &mut next,
         &actor,
@@ -848,7 +1013,9 @@ async fn rotate_account(
 }
 
 async fn disable_recovery(
-    State(state): State<WebState>, headers: HeaderMap, RoutePath(id): RoutePath<String>,
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    RoutePath(id): RoutePath<String>,
 ) -> Result<StatusCode, ApiError> {
     same_origin(&state, &headers)?;
     let mut store = state.service.workspace.lock().await;
@@ -859,8 +1026,15 @@ async fn disable_recovery(
         account.recovery_enabled = false;
         account.member.name.clone()
     };
-    next.web.password_challenges.retain(|_, challenge| challenge.member_id != id);
-    record(&mut next, &actor, format!("Recovery code disabled for {name}"), String::new());
+    next.web
+        .password_challenges
+        .retain(|_, challenge| challenge.member_id != id);
+    record(
+        &mut next,
+        &actor,
+        format!("Recovery code disabled for {name}"),
+        String::new(),
+    );
     state.service.save(&next)?;
     *store = Some(next);
     Ok(StatusCode::NO_CONTENT)
@@ -882,7 +1056,9 @@ async fn revoke_account(
     let name = account.member.name.clone();
     next.web.users.remove(&id);
     next.web.sessions.retain(|_, s| s.member_id != id);
-    next.web.password_challenges.retain(|_, challenge| challenge.member_id != id);
+    next.web
+        .password_challenges
+        .retain(|_, challenge| challenge.member_id != id);
     record(
         &mut next,
         &actor,

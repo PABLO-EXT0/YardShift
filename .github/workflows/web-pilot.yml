@@ -41,18 +41,6 @@ jobs:
         run: npm run build
         env:
           VITE_YARDSHIFT_TEAM_WEB: "1"
-      - name: Resolve Rust lockfile in GitHub CI
-        run: cargo generate-lockfile
-      - name: Format Rust source in GitHub CI
-        run: cargo fmt --all
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: yardshift-ci-cargo-lock-and-format
-          path: |
-            Cargo.lock
-            crates/yardshift-sync/src/team_service/web.rs
-          if-no-files-found: error
-          retention-days: 7
       - name: Test Rust workspace and team service
         run: |
           cargo fmt --all --check
