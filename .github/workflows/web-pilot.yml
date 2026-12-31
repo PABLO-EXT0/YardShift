@@ -42,7 +42,7 @@ jobs:
         env:
           VITE_YARDSHIFT_TEAM_WEB: "1"
       - name: Resolve Rust lockfile in GitHub CI
-        run: cargo check -p yardshift-sync --lib
+        run: cargo generate-lockfile
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: yardshift-ci-cargo-lock

@@ -364,17 +364,21 @@ async fn limit_bucket(
     let ip_key = format!("{bucket_name}:{}", source_ip(headers));
     let mut throttle = state.throttle.lock().await;
     let now = std::time::Instant::now();
-    let (global_start, global_requests, global_cap) = if global_recovery {
-        (&mut throttle.recovery_global_start, &mut throttle.recovery_global_requests, RECOVERY_ATTEMPTS_GLOBAL)
+    let global_exceeded = if global_recovery {
+        if now.duration_since(throttle.recovery_global_start).as_secs() >= AUTH_WINDOW_SECS {
+            throttle.recovery_global_start = now;
+            throttle.recovery_global_requests = 0;
+        }
+        throttle.recovery_global_requests >= RECOVERY_ATTEMPTS_GLOBAL
     } else {
-        (&mut throttle.auth_global_start, &mut throttle.auth_global_requests, AUTH_ATTEMPTS_GLOBAL)
+        if now.duration_since(throttle.auth_global_start).as_secs() >= AUTH_WINDOW_SECS {
+            throttle.auth_global_start = now;
+            throttle.auth_global_requests = 0;
+        }
+        throttle.auth_global_requests >= AUTH_ATTEMPTS_GLOBAL
     };
-    if now.duration_since(*global_start).as_secs() >= AUTH_WINDOW_SECS {
-        *global_start = now;
-        *global_requests = 0;
-    }
     throttle.auth.retain(|_, (start, _)| now.duration_since(*start).as_secs() < AUTH_WINDOW_SECS);
-    if *global_requests >= global_cap { return Err(ApiError(StatusCode::TOO_MANY_REQUESTS)); }
+    if global_exceeded { return Err(ApiError(StatusCode::TOO_MANY_REQUESTS)); }
     if throttle.auth.get(&ip_key).is_some_and(|(_, attempts)| *attempts >= AUTH_ATTEMPTS_PER_IP) {
         return Err(ApiError(StatusCode::TOO_MANY_REQUESTS));
     }
@@ -382,7 +386,11 @@ async fn limit_bucket(
         // Bound memory use without accidentally blocking an already tracked source.
         return Err(ApiError(StatusCode::TOO_MANY_REQUESTS));
     }
-    *global_requests += 1;
+    if global_recovery {
+        throttle.recovery_global_requests += 1;
+    } else {
+        throttle.auth_global_requests += 1;
+    }
     let entry = throttle.auth.entry(ip_key).or_insert((now, 0));
     entry.1 += 1;
     Ok(())
