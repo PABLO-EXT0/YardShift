@@ -687,7 +687,10 @@ async fn clear_web_audit(
     if selected.len() != request.ids.len() {
         return Err(ApiError::bad());
     }
-    if selected.iter().any(|id| !next.audit.iter().any(|entry| entry.id == *id)) {
+    if selected
+        .iter()
+        .any(|id| !next.audit.iter().any(|entry| entry.id == *id))
+    {
         return Err(ApiError::conflict());
     }
     next.audit.retain(|entry| !selected.contains(&entry.id));
