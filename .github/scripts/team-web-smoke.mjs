@@ -402,6 +402,7 @@ try {
   owner.once('dialog', dialog => dialog.accept());
   await owner.locator('#web-clear-audit').click();
   await owner.getByText('Deleted 2 selected activity entries.', { exact: true }).waitFor();
+  assert.equal(await owner.locator('#web-clear-audit').isDisabled(), true, 'Delete button returns to disabled when no rows remain selected.');
   const afterSelectedDelete = await sameOriginJson(owner, '/web/audit');
   assert.equal(afterSelectedDelete.status, 200);
   assert.deepEqual(afterSelectedDelete.body.map(entry => entry.id), auditBeforeClear.body.filter(entry => !selectedIds.includes(entry.id)).map(entry => entry.id), 'Owner deletion removes only the selected entry IDs and preserves all unselected history.');
