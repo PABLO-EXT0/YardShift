@@ -223,7 +223,7 @@ export function openBrowserTeam(): void {
       try {
         await webRequest('audit', 'DELETE');
         await refreshAdmin();
-        message.textContent = 'Activity log cleared.';
+        message.textContent = 'Activity log cleared. Workspace data was not changed.';
       } catch (e) { report(e); }
       finally { button.disabled = false; }
     });
