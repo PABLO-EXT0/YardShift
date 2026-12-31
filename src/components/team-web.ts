@@ -179,7 +179,8 @@ export function openBrowserTeam(): void {
           <button type="submit" class="btn btn-primary">Generate access code</button>
         </form><div id="web-account-code" class="ys-web-form"></div><div id="web-account-list"></div>` : ''}
         <p class="field-hint" id="web-admin-message" role="status"></p>
-        <details><summary>Recent activity</summary><ol id="web-audit-list" class="ys-web-audit"></ol></details>
+        <details id="web-audit-details"><summary>Recent activity</summary><ol id="web-audit-list" class="ys-web-audit"></ol></details>
+        ${owner ? '<button type="button" class="btn btn-danger" id="web-clear-audit">Clear activity log</button>' : ''}
         <button type="button" class="btn" id="web-logout">Sign out</button>
       </div>
     </section></div>`, (root) => {
@@ -213,6 +214,18 @@ export function openBrowserTeam(): void {
     root.querySelector('#web-team-close')?.addEventListener('click', closeOverlay);
     root.querySelector('#web-logout')?.addEventListener('click', async () => {
       try { await webRequest('logout', 'POST'); lock(true); } catch (e) { report(e); }
+    });
+    root.querySelector<HTMLButtonElement>('#web-clear-audit')?.addEventListener('click', async (event) => {
+      const button = event.currentTarget as HTMLButtonElement;
+      if (!window.confirm('Clear the workspace activity log? This removes the visible history only. Assignments, fleet, accounts, access codes, backups, and server security logs will not be changed.')) return;
+      button.disabled = true;
+      message.textContent = '';
+      try {
+        await webRequest('audit', 'DELETE');
+        await refreshAdmin();
+        message.textContent = 'Activity log cleared.';
+      } catch (e) { report(e); }
+      finally { button.disabled = false; }
     });
     root.querySelector<HTMLFormElement>('#web-add-account')?.addEventListener('submit', async (event) => {
       event.preventDefault();
