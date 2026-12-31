@@ -145,7 +145,7 @@ try {
   assert.equal(ownerDefaults.status, 200);
   assert.equal(ownerDefaults.body.data.revision, initialOwner.body.data.revision);
   assert.equal(ownerDefaults.body.preferences_revision, 1);
-  await owner.getByRole('button', { name: 'Team admin' }).click();
+  await owner.getByRole('button', { name: 'Team admin', exact: true }).click();
   await owner.locator('#web-add-account input[name="name"]').fill('CI Manager');
   await owner.locator('#web-add-account select[name="role"]').selectOption('dispatcher');
   await owner.locator('#web-add-account button[type="submit"]').click();
@@ -395,7 +395,7 @@ try {
   assert.equal((await sameOriginJson(dispatch.page, '/web/admin')).status, 403);
   assert.equal((await sameOriginJson(viewer.page, '/web/admin')).status, 403);
 
-  await teamAdmin.page.getByRole('button', { name: 'Team admin' }).click();
+  await teamAdmin.page.getByRole('button', { name: 'Team admin', exact: true }).click();
   await teamAdmin.page.locator('.ys-web-account').filter({ hasText: 'CI Manager' }).waitFor();
   assert.equal(await teamAdmin.page.locator('.ys-web-account').count(), 1);
   assert.deepEqual(await teamAdmin.page.locator('#web-add-account select[name="role"] option').evaluateAll(nodes => nodes.map(node => node.value)), ['dispatcher']);
@@ -494,7 +494,7 @@ try {
   const revokedLogin = await sameOriginJson(owner, '/web/login', 'POST', { code: viewerCode, device: 'revoked-code-check' });
   assert.notEqual(revokedLogin.status, 200, 'Revoked code must no longer log in.');
 
-  await fresh.page.getByRole('button', { name: 'Team' }).click();
+  await fresh.page.getByRole('button', { name: 'Team', exact: true }).click();
   await fresh.page.locator('#web-logout').click();
   await fresh.page.locator('#team-web-auth').waitFor({ state: 'visible' });
   const afterLogout = await sameOriginJson(fresh.page, '/web/session');
