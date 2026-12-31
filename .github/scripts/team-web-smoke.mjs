@@ -382,28 +382,34 @@ try {
   }
 
   const auditBeforeClear = await sameOriginJson(owner, '/web/audit');
-  assert.ok(auditBeforeClear.body.length > 1, 'Fixture should have audit history to clear.');
+  assert.ok(auditBeforeClear.body.length > 2, 'Fixture should have audit history to select from.');
   const boardBeforeClear = await sameOriginJson(owner, `/web/board/${date}`);
   const accountsBeforeClear = await sameOriginJson(owner, '/web/admin');
-  const deniedAuditClear = await sameOriginJson(dispatch.page, '/web/audit', 'DELETE');
-  assert.equal(deniedAuditClear.status, 403, 'Editors must not clear workspace audit history.');
-  assert.deepEqual((await sameOriginJson(owner, '/web/audit')).body, auditBeforeClear.body, 'A denied editor clear must leave the audit log intact.');
-  assert.equal(await owner.locator('#web-clear-audit').count(), 1, 'Only the owner UI should show the clear-log control.');
+  const deniedAuditClear = await sameOriginJson(dispatch.page, '/web/audit', 'DELETE', { ids: [auditBeforeClear.body[0].id] });
+  assert.equal(deniedAuditClear.status, 403, 'Editors must not delete selected workspace audit history.');
+  assert.deepEqual((await sameOriginJson(owner, '/web/audit')).body, auditBeforeClear.body, 'A denied editor delete must leave the audit log intact.');
+  assert.equal(await owner.locator('#web-clear-audit').count(), 1, 'Only the owner UI should show selected-entry deletion.');
+  assert.equal(await dispatch.page.locator('#web-clear-audit').count(), 0, 'Dispatcher UI must not expose selected-entry deletion.');
   await owner.locator('#web-audit-details summary').click();
+  const selectedIds = auditBeforeClear.body.slice(0, 2).map(entry => entry.id);
+  for (const id of selectedIds) await owner.locator(`#web-audit-list input[data-audit-id="${id}"]`).check();
+  assert.equal(await owner.locator('#web-clear-audit').textContent(), 'Delete selected activity (2)');
   owner.once('dialog', dialog => dialog.dismiss());
   await owner.locator('#web-clear-audit').click();
   assert.deepEqual((await sameOriginJson(owner, '/web/audit')).body, auditBeforeClear.body, 'Canceling confirmation must make no changes.');
   owner.once('dialog', dialog => dialog.accept());
   await owner.locator('#web-clear-audit').click();
-  await owner.getByText('Activity log cleared. Workspace data was not changed.', { exact: true }).waitFor();
-  const clearedAudit = await sameOriginJson(owner, '/web/audit');
-  assert.equal(clearedAudit.status, 200);
-  assert.deepEqual(clearedAudit.body, [], 'Clear removes all visible workspace audit entries without exposing the owner as a new entry.');
-  assert.deepEqual((await sameOriginJson(owner, `/web/board/${date}`)).body, boardBeforeClear.body, 'Clearing audit history must not change board data or revision.');
-  assert.deepEqual((await sameOriginJson(owner, '/web/admin')).body, accountsBeforeClear.body, 'Clearing audit history must not change team accounts.');
+  await owner.getByText('Deleted 2 selected activity entries.', { exact: true }).waitFor();
+  const afterSelectedDelete = await sameOriginJson(owner, '/web/audit');
+  assert.equal(afterSelectedDelete.status, 200);
+  assert.deepEqual(afterSelectedDelete.body.map(entry => entry.id), auditBeforeClear.body.filter(entry => !selectedIds.includes(entry.id)).map(entry => entry.id), 'Owner deletion removes only the selected entry IDs and preserves all unselected history.');
+  const staleDelete = await sameOriginJson(owner, '/web/audit', 'DELETE', { ids: [selectedIds[0]] });
+  assert.equal(staleDelete.status, 409, 'Unknown/stale entry IDs are rejected without deleting other entries.');
+  assert.deepEqual((await sameOriginJson(owner, '/web/audit')).body, afterSelectedDelete.body, 'A stale delete request must leave audit history untouched.');
+  assert.deepEqual((await sameOriginJson(owner, `/web/board/${date}`)).body, boardBeforeClear.body, 'Selected audit deletion must not change board data or revision.');
+  assert.deepEqual((await sameOriginJson(owner, '/web/admin')).body, accountsBeforeClear.body, 'Selected audit deletion must not change team accounts.');
   await owner.reload();
-  assert.equal((await sameOriginJson(owner, '/web/audit')).body.length, 1, 'Owner clear must persist across reload.');
-  assert.equal(await dispatch.page.locator('#web-clear-audit').count(), 0, 'Dispatcher UI must not expose the owner-only control.');
+  assert.deepEqual((await sameOriginJson(owner, '/web/audit')).body, afterSelectedDelete.body, 'Selective deletion must persist across reload.');
   for (const context of [ownerContext, dispatchContext, secondDeviceContext, viewerContext]) {
     const state = await context.storageState();
     const persistent = JSON.stringify(state.origins ?? []);
@@ -443,7 +449,7 @@ try {
   await fresh.page.locator('#team-web-auth').waitFor({ state: 'visible' });
   const afterLogout = await sameOriginJson(fresh.page, '/web/session');
   assert.equal(afterLogout.body.member, null, 'Logout must remove the browser session.');
-  console.log('Browser smoke passed: owner setup, shared dispatcher sessions, board write/read, viewer denial, owner-only confirmed audit clearing, audit secrecy, code rotation/revocation, and logout.');
+  console.log('Browser smoke passed: owner setup, shared dispatcher sessions, board write/read, viewer denial, owner-only confirmed selective audit deletion, audit secrecy, code rotation/revocation, and logout.');
 } finally {
   await browser?.close().catch(() => {});
   if (proxy?.listening) await new Promise(resolvePromise => proxy.close(resolvePromise));
