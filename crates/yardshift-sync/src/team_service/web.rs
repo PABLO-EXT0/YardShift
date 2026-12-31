@@ -674,20 +674,20 @@ async fn clear_web_audit(
     Json(request): Json<DeleteAuditEntries>,
 ) -> Result<StatusCode, ApiError> {
     same_origin(&state, &headers)?;
+    let mut store = state.service.workspace.lock().await;
+    let mut next = store.as_ref().ok_or_else(ApiError::unauthorized)?.clone();
+    owner_web(&next, &headers)?;
     if request.ids.is_empty()
         || request.ids.len() > 100
         || request.ids.iter().any(|id| id.is_empty() || id.len() > 128)
     {
         return Err(ApiError::bad());
     }
-    let selected: BTreeSet<_> = request.ids.iter().collect();
+    let selected: BTreeSet<String> = request.ids.iter().cloned().collect();
     if selected.len() != request.ids.len() {
         return Err(ApiError::bad());
     }
-    let mut store = state.service.workspace.lock().await;
-    let mut next = store.as_ref().ok_or_else(ApiError::unauthorized)?.clone();
-    owner_web(&next, &headers)?;
-    if request.ids.iter().any(|id| !next.audit.iter().any(|entry| entry.id == *id)) {
+    if selected.iter().any(|id| !next.audit.iter().any(|entry| entry.id == *id)) {
         return Err(ApiError::conflict());
     }
     next.audit.retain(|entry| !selected.contains(&entry.id));
