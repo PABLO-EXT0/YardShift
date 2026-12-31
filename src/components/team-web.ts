@@ -180,7 +180,7 @@ export function openBrowserTeam(): void {
         </form><div id="web-account-code" class="ys-web-form"></div><div id="web-account-list"></div>` : ''}
         <p class="field-hint" id="web-admin-message" role="status"></p>
         <details id="web-audit-details"><summary>Recent activity</summary><ol id="web-audit-list" class="ys-web-audit"></ol></details>
-        ${owner ? '<button type="button" class="btn btn-danger" id="web-clear-audit">Clear activity log</button>' : ''}
+        ${owner ? '<button type="button" class="btn btn-danger" id="web-clear-audit" disabled>Delete selected activity (0)</button>' : ''}
         <button type="button" class="btn" id="web-logout">Sign out</button>
       </div>
     </section></div>`, (root) => {
@@ -197,7 +197,11 @@ export function openBrowserTeam(): void {
       try {
         const audit = await webRequest<WebChange[]>('audit');
         const el = root.querySelector('#web-audit-list');
-        if (el) el.innerHTML = audit.map((entry) => `<li><b>${escapeHtml(entry.name)}</b> · ${escapeHtml(entry.device)} · ${escapeHtml(new Date(entry.timestamp).toLocaleString())}<br>${escapeHtml(entry.summary)}</li>`).join('');
+        if (el) {
+          el.innerHTML = audit.map((entry) => `<li>${owner ? `<label class="ys-audit-select"><input type="checkbox" data-audit-id="${escapeHtml(entry.id)}" aria-label="Select activity entry"><span>` : ''}<b>${escapeHtml(entry.name)}</b> · ${escapeHtml(entry.device)} · ${escapeHtml(new Date(entry.timestamp).toLocaleString())}<br>${escapeHtml(entry.summary)}${owner ? '</span></label>' : ''}</li>`).join('');
+          const clear = root.querySelector<HTMLButtonElement>('#web-clear-audit');
+          if (clear) { clear.disabled = true; clear.textContent = 'Delete selected activity (0)'; }
+        }
         if (list) {
           const members = await webRequest<WebMember[]>('admin');
           list.innerHTML = '<h3>Team access</h3>' + members.map((member) => `
@@ -215,15 +219,21 @@ export function openBrowserTeam(): void {
     root.querySelector('#web-logout')?.addEventListener('click', async () => {
       try { await webRequest('logout', 'POST'); lock(true); } catch (e) { report(e); }
     });
+    root.querySelector('#web-audit-list')?.addEventListener('change', () => {
+      const selected = root.querySelectorAll<HTMLInputElement>('#web-audit-list input[data-audit-id]:checked');
+      const button = root.querySelector<HTMLButtonElement>('#web-clear-audit');
+      if (button) { button.disabled = selected.length === 0; button.textContent = `Delete selected activity (${selected.length})`; }
+    });
     root.querySelector<HTMLButtonElement>('#web-clear-audit')?.addEventListener('click', async (event) => {
       const button = event.currentTarget as HTMLButtonElement;
-      if (!window.confirm('Clear the workspace activity log? This removes the visible history only. Assignments, fleet, accounts, access codes, backups, and server security logs will not be changed.')) return;
+      const ids = [...root.querySelectorAll<HTMLInputElement>('#web-audit-list input[data-audit-id]:checked')].map((input) => input.dataset.auditId!).filter(Boolean);
+      if (!ids.length || !window.confirm(`Delete these ${ids.length} selected activity entries? Only these entries are removed; the board, fleet, team accounts, access codes, backups, and server security logs stay untouched.`)) return;
       button.disabled = true;
       message.textContent = '';
       try {
-        await webRequest('audit', 'DELETE');
+        await webRequest('audit', 'DELETE', { ids });
         await refreshAdmin();
-        message.textContent = 'Activity log cleared. Workspace data was not changed.';
+        message.textContent = `Deleted ${ids.length} selected activity entr${ids.length === 1 ? 'y' : 'ies'}.`;
       } catch (e) { report(e); }
       finally { button.disabled = false; }
     });
