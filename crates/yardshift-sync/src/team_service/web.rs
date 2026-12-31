@@ -366,8 +366,12 @@ async fn limit_bucket(
     let mut throttle = state.throttle.lock().await;
     let now = std::time::Instant::now();
     let inside_window = |start| now.duration_since(start).as_secs() < AUTH_WINDOW_SECS;
-    throttle.global.retain(|_, (start, _)| inside_window(*start));
-    throttle.per_ip.retain(|_, (start, _)| inside_window(*start));
+    throttle
+        .global
+        .retain(|_, (start, _)| inside_window(*start));
+    throttle
+        .per_ip
+        .retain(|_, (start, _)| inside_window(*start));
 
     if throttle
         .global
