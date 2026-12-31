@@ -638,6 +638,7 @@ async fn revoke_account(
 #[derive(Serialize)]
 struct WebAuditEntry {
     id: String,
+    #[serde(flatten)]
     change: Change,
 }
 
