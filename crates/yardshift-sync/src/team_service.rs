@@ -4,7 +4,7 @@
 pub mod web;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -103,6 +103,8 @@ struct PendingInvite {
 
 #[derive(Clone, Deserialize, Serialize)]
 struct AuditEntry {
+    #[serde(default)]
+    id: String,
     change: Change,
     #[serde(default)]
     mutation_id: String,
@@ -152,11 +154,29 @@ impl TeamService {
             Err(err) if err.kind() == io::ErrorKind::NotFound => None,
             Err(err) => return Err(err.into()),
         };
-        if let Some(workspace) = workspace.as_mut() {
+        let audit_ids_changed = if let Some(workspace) = workspace.as_mut() {
             web::migrate_preferences(workspace);
             // Migrate old snapshots before a user's first edit can remove a name.
             // Only the in-memory copy changes until an ordinary workspace save.
             remember_driver_names(&mut workspace.snapshot.data);
+            let mut used = BTreeSet::new();
+            let mut changed = false;
+            for entry in &mut workspace.audit {
+                if entry.id.is_empty() || !used.insert(entry.id.clone()) {
+                    loop {
+                        entry.id = new_mutation_id();
+                        if used.insert(entry.id.clone()) { break; }
+                    }
+                    changed = true;
+                }
+            }
+            changed
+        } else {
+            false
+        };
+        if audit_ids_changed {
+            let bytes = serde_json::to_vec(workspace.as_ref().expect("loaded workspace"))?;
+            write_private_atomic(&path, &bytes)?;
         }
         let setup_secret = setup_secret.filter(|value| {
             value.len() >= 32 && value.len() <= 256 && value.bytes().all(|b| b.is_ascii_graphic())
@@ -289,6 +309,7 @@ fn normalize(data: &mut FleetData) -> Result<(), ApiError> {
 
 fn record(workspace: &mut Workspace, member: &Member, summary: String, mutation_id: String) {
     workspace.audit.push(AuditEntry {
+        id: new_mutation_id(),
         change: Change {
             revision: workspace.snapshot.revision,
             timestamp: now(),
