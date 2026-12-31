@@ -1,21 +1,38 @@
 use super::*;
+use argon2::{
+    password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+    Argon2,
+};
 use axum::body::Body;
 use axum::http::{header::HeaderName, HeaderValue};
 
 mod dispatch;
+mod membership;
 mod notifications;
 mod preferences;
 
 pub(super) use preferences::migrate as migrate_preferences;
 
 const COOKIE: &str = "__Host-yardshift";
+const RESET_COOKIE: &str = "__Host-yardshift-reset";
 const SESSION_HOURS: i64 = 12;
+const RESET_MINUTES: i64 = 10;
+const PASSWORD_MIN: usize = 6;
+const PASSWORD_MAX: usize = 256;
+const AUTH_WINDOW_SECS: u64 = 15 * 60;
+const AUTH_ATTEMPTS_PER_IP: u8 = 8;
+const AUTH_ATTEMPTS_GLOBAL: u8 = 32;
+const RECOVERY_ATTEMPTS_GLOBAL: u8 = 24;
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Accounts {
     users: BTreeMap<String, Account>,
     sessions: BTreeMap<String, Session>,
     #[serde(default)]
     undo: Option<UndoPoint>,
+    #[serde(default)]
+    password_index_salt: Option<String>,
+    #[serde(default)]
+    password_challenges: BTreeMap<String, PasswordChallenge>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -35,6 +52,23 @@ struct Account {
     preferences: Option<preferences::PersonalRules>,
     #[serde(default)]
     preferences_revision: u64,
+    #[serde(default)]
+    password_hash: Option<String>,
+    #[serde(default)]
+    password_lookup: Option<String>,
+    #[serde(default = "default_true")]
+    recovery_enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct PasswordChallenge {
+    member_id: String,
+    device: String,
+    expires_at: DateTime<Utc>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -51,11 +85,15 @@ struct WebState {
     origin: Arc<String>,
     throttle: Arc<Mutex<Throttle>>,
     notifications: notifications::NotificationService,
+    kdf: Arc<tokio::sync::Semaphore>,
 }
 
 struct Throttle {
-    start: std::time::Instant,
-    requests: usize,
+    auth: BTreeMap<String, (std::time::Instant, u8)>,
+    auth_global_start: std::time::Instant,
+    auth_global_requests: u8,
+    recovery_global_start: std::time::Instant,
+    recovery_global_requests: u8,
 }
 
 pub fn router(service: TeamService, dist: PathBuf, origin: String) -> io::Result<Router> {
@@ -76,11 +114,15 @@ pub fn router(service: TeamService, dist: PathBuf, origin: String) -> io::Result
     let state = WebState {
         service,
         notifications,
+        kdf: Arc::new(tokio::sync::Semaphore::new(2)),
         dist: Arc::new(dist),
         origin: Arc::new(origin),
         throttle: Arc::new(Mutex::new(Throttle {
-            start: std::time::Instant::now(),
-            requests: 0,
+            auth: BTreeMap::new(),
+            auth_global_start: std::time::Instant::now(),
+            auth_global_requests: 0,
+            recovery_global_start: std::time::Instant::now(),
+            recovery_global_requests: 0,
         })),
     };
     Ok(Router::new()
@@ -91,11 +133,16 @@ pub fn router(service: TeamService, dist: PathBuf, origin: String) -> io::Result
         .route("/web/login", post(login))
         .route("/web/enroll", post(enroll))
         .route("/web/recover", post(recover))
+        .route("/web/password", post(set_password))
         .route("/web/logout", post(logout))
         .route("/web/admin", get(admin).post(add_account))
         .route("/web/admin/:id", axum::routing::delete(revoke_account))
         .route("/web/admin/:id/rotate", post(rotate_account))
-        .route("/web/audit", get(web_audit))
+        .route(
+            "/web/admin/:id/recovery",
+            axum::routing::delete(disable_recovery),
+        )
+        .route("/web/audit", get(web_audit).delete(clear_web_audit))
         .merge(dispatch::routes())
         .merge(notifications::routes())
         .layer(DefaultBodyLimit::max(MAX_TEAM_BODY))
@@ -245,11 +292,15 @@ async fn session_status(State(state): State<WebState>, headers: HeaderMap) -> Js
     ))
 }
 
-fn set_cookie(mut response: Response, secret: &str, max_age: i64) -> Response {
+fn set_cookie(response: Response, secret: &str, max_age: i64) -> Response {
+    set_named_cookie(response, COOKIE, secret, max_age)
+}
+
+fn set_named_cookie(mut response: Response, name: &str, secret: &str, max_age: i64) -> Response {
     let cookie =
-        format!("{COOKIE}={secret}; Path=/; Max-Age={max_age}; HttpOnly; Secure; SameSite=Strict");
+        format!("{name}={secret}; Path=/; Max-Age={max_age}; HttpOnly; Secure; SameSite=Strict");
     if let Ok(value) = HeaderValue::from_str(&cookie) {
-        response.headers_mut().insert(header::SET_COOKIE, value);
+        response.headers_mut().append(header::SET_COOKIE, value);
     }
     response
 }
@@ -280,17 +331,190 @@ fn add_session(workspace: &mut Workspace, member_id: &str, device: String) -> St
     secret
 }
 
-async fn limit(state: &WebState) -> Result<(), ApiError> {
+fn source_ip(headers: &HeaderMap) -> String {
+    headers
+        .get("x-real-ip")
+        .and_then(|v| v.to_str().ok())
+        .filter(|value| {
+            !value.is_empty() && value.len() <= 64 && value.bytes().all(|b| b.is_ascii_graphic())
+        })
+        .unwrap_or("unknown")
+        .to_owned()
+}
+
+async fn limit_bucket(
+    state: &WebState,
+    headers: &HeaderMap,
+    bucket_name: &str,
+    global_recovery: bool,
+) -> Result<(), ApiError> {
+    let ip_key = format!("{bucket_name}:{}", source_ip(headers));
     let mut throttle = state.throttle.lock().await;
-    if throttle.start.elapsed().as_secs() >= 60 {
-        throttle.start = std::time::Instant::now();
-        throttle.requests = 0;
-    }
-    if throttle.requests >= 40 {
+    let now = std::time::Instant::now();
+    let global_exceeded = if global_recovery {
+        if now.duration_since(throttle.recovery_global_start).as_secs() >= AUTH_WINDOW_SECS {
+            throttle.recovery_global_start = now;
+            throttle.recovery_global_requests = 0;
+        }
+        throttle.recovery_global_requests >= RECOVERY_ATTEMPTS_GLOBAL
+    } else {
+        if now.duration_since(throttle.auth_global_start).as_secs() >= AUTH_WINDOW_SECS {
+            throttle.auth_global_start = now;
+            throttle.auth_global_requests = 0;
+        }
+        throttle.auth_global_requests >= AUTH_ATTEMPTS_GLOBAL
+    };
+    throttle
+        .auth
+        .retain(|_, (start, _)| now.duration_since(*start).as_secs() < AUTH_WINDOW_SECS);
+    if global_exceeded {
         return Err(ApiError(StatusCode::TOO_MANY_REQUESTS));
     }
-    throttle.requests += 1;
+    if throttle
+        .auth
+        .get(&ip_key)
+        .is_some_and(|(_, attempts)| *attempts >= AUTH_ATTEMPTS_PER_IP)
+    {
+        return Err(ApiError(StatusCode::TOO_MANY_REQUESTS));
+    }
+    if throttle.auth.len() >= 1024 && !throttle.auth.contains_key(&ip_key) {
+        // Bound memory use without accidentally blocking an already tracked source.
+        return Err(ApiError(StatusCode::TOO_MANY_REQUESTS));
+    }
+    if global_recovery {
+        throttle.recovery_global_requests += 1;
+    } else {
+        throttle.auth_global_requests += 1;
+    }
+    let entry = throttle.auth.entry(ip_key).or_insert((now, 0));
+    entry.1 += 1;
     Ok(())
+}
+
+async fn limit_auth(state: &WebState, headers: &HeaderMap) -> Result<(), ApiError> {
+    limit_bucket(state, headers, "password", false).await
+}
+
+async fn limit_recovery(state: &WebState, headers: &HeaderMap) -> Result<(), ApiError> {
+    limit_bucket(state, headers, "recovery", true).await
+}
+
+async fn password_hash(
+    state: &WebState,
+    password: String,
+    salt: Vec<u8>,
+) -> Result<String, ApiError> {
+    let permit = state
+        .kdf
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| ApiError::internal())?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let salt = SaltString::encode_b64(&salt).map_err(|_| ApiError::internal())?;
+        Argon2::default()
+            .hash_password(password.as_bytes(), &salt)
+            .map(|hash| hash.to_string())
+            .map_err(|_| ApiError::internal())
+    })
+    .await
+    .map_err(|_| ApiError::internal())?
+}
+
+async fn password_matches(
+    state: &WebState,
+    password: String,
+    encoded: String,
+) -> Result<bool, ApiError> {
+    let permit = state
+        .kdf
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| ApiError::internal())?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let parsed = PasswordHash::new(&encoded).map_err(|_| ApiError::internal())?;
+        Ok(Argon2::default()
+            .verify_password(password.as_bytes(), &parsed)
+            .is_ok())
+    })
+    .await
+    .map_err(|_| ApiError::internal())?
+}
+
+fn challenge_key(headers: &HeaderMap) -> Result<String, ApiError> {
+    headers
+        .get(header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|value| {
+            value.split(';').find_map(|part| {
+                let (name, value) = part.trim().split_once('=')?;
+                (name == RESET_COOKIE
+                    && value.len() == 43
+                    && value
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)))
+                .then(|| digest(value))
+            })
+        })
+        .ok_or_else(ApiError::unauthorized)
+}
+
+#[derive(Serialize)]
+struct PasswordPrompt {
+    needs_password: bool,
+    member_name: String,
+    code: Option<String>,
+}
+
+fn issue_challenge(next: &mut Workspace, id: &str, device: String) -> String {
+    let secret = token();
+    next.web
+        .password_challenges
+        .retain(|_, challenge| challenge.expires_at > Utc::now() && challenge.member_id != id);
+    next.web.password_challenges.insert(
+        digest(&secret),
+        PasswordChallenge {
+            member_id: id.to_owned(),
+            device,
+            expires_at: Utc::now() + Duration::minutes(RESET_MINUTES),
+        },
+    );
+    secret
+}
+
+fn prompt_response(
+    state: &WebState,
+    store: &mut Option<Workspace>,
+    next: Workspace,
+    id: &str,
+    challenge: String,
+    code: Option<String>,
+) -> Result<Response, ApiError> {
+    let member_name = next
+        .web
+        .users
+        .get(id)
+        .ok_or_else(ApiError::unauthorized)?
+        .member
+        .name
+        .clone();
+    state.service.save(&next)?;
+    *store = Some(next);
+    let response = Json(PasswordPrompt {
+        needs_password: true,
+        member_name,
+        code,
+    })
+    .into_response();
+    Ok(set_named_cookie(
+        response,
+        RESET_COOKIE,
+        &challenge,
+        RESET_MINUTES * 60,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -299,34 +523,215 @@ struct Login {
     device: String,
 }
 
+fn recovery_matches(account: &Account, expected_digest: &str) -> bool {
+    account.recovery_enabled
+        && bool::from(
+            account
+                .code_hash
+                .as_bytes()
+                .ct_eq(expected_digest.as_bytes()),
+        )
+}
+
+fn password_still_current(account: &Account, lookup: &str, hash: &str) -> bool {
+    account.password_lookup.as_deref() == Some(lookup)
+        && account.password_hash.as_deref() == Some(hash)
+}
+
 async fn login(
     State(state): State<WebState>,
     headers: HeaderMap,
     Json(request): Json<Login>,
 ) -> Result<Response, ApiError> {
     same_origin(&state, &headers)?;
-    limit(&state).await?;
-    let code = request.code.trim();
-    if code.len() != 43
-        || !code
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+    if request.code.len() > PASSWORD_MAX * 4 || request.code.chars().count() > PASSWORD_MAX {
+        return Err(ApiError::unauthorized());
+    }
+    let device = label(&request.device)?;
+    // Fast high-entropy recovery code check; never issue a board session from it.
+    let recovery_digest = digest(&request.code);
+    let recovery_id = {
+        let store = state.service.workspace.lock().await;
+        let workspace = store.as_ref().ok_or_else(ApiError::unauthorized)?;
+        workspace.web.users.iter().find_map(|(id, account)| {
+            recovery_matches(account, &recovery_digest).then(|| id.clone())
+        })
+    };
+    if let Some(id) = recovery_id {
+        limit_recovery(&state, &headers).await?;
+        let mut store = state.service.workspace.lock().await;
+        let mut next = store.as_ref().ok_or_else(ApiError::unauthorized)?.clone();
+        // Rotation, deactivation, or revocation may have completed while rate
+        // limiting. Validate again under the lock used to persist the challenge.
+        if !next
+            .web
+            .users
+            .get(&id)
+            .is_some_and(|account| recovery_matches(account, &recovery_digest))
+        {
+            return Err(ApiError::unauthorized());
+        }
+        let challenge = issue_challenge(&mut next, &id, device);
+        return prompt_response(&state, &mut store, next, &id, challenge, None);
+    }
+
+    limit_auth(&state, &headers).await?;
+
+    // Username-free lookup uses a workspace-keyed, memory-hard deterministic index;
+    // the actual credential is stored only as a salted per-account Argon2id hash.
+    let (id, lookup, password_hash) = {
+        let salt = {
+            let store = state.service.workspace.lock().await;
+            store
+                .as_ref()
+                .and_then(|workspace| workspace.web.password_index_salt.clone())
+                .ok_or_else(ApiError::unauthorized)?
+        };
+        let lookup = password_hash(&state, request.code.clone(), salt.as_bytes().to_vec()).await?;
+        let store = state.service.workspace.lock().await;
+        let workspace = store.as_ref().ok_or_else(ApiError::unauthorized)?;
+        let match_account = workspace.web.users.iter().find(|(_, account)| {
+            account
+                .password_lookup
+                .as_ref()
+                .is_some_and(|expected| bool::from(expected.as_bytes().ct_eq(lookup.as_bytes())))
+        });
+        match match_account {
+            Some((id, account)) => (
+                id.clone(),
+                lookup,
+                account
+                    .password_hash
+                    .clone()
+                    .ok_or_else(ApiError::unauthorized)?,
+            ),
+            None => return Err(ApiError::unauthorized()),
+        }
+    };
+    if !password_matches(&state, request.code, password_hash.clone()).await? {
+        return Err(ApiError::unauthorized());
+    }
+    let mut store = state.service.workspace.lock().await;
+    let mut next = store.as_ref().ok_or_else(ApiError::unauthorized)?.clone();
+    // A concurrent reset must not be bypassed by a request that verified the
+    // old password before the reset committed and revoked prior sessions.
+    if !next
+        .web
+        .users
+        .get(&id)
+        .is_some_and(|account| password_still_current(account, &lookup, &password_hash))
     {
         return Err(ApiError::unauthorized());
     }
-    let key = digest(code);
-    let device = label(&request.device)?;
-    let mut store = state.service.workspace.lock().await;
-    let mut next = store.as_ref().ok_or_else(ApiError::unauthorized)?.clone();
-    let mut found = None;
-    for (id, account) in &next.web.users {
-        if bool::from(account.code_hash.as_bytes().ct_eq(key.as_bytes())) {
-            found = Some(id.clone());
-        }
-    }
-    let id = found.ok_or_else(ApiError::unauthorized)?;
     let cookie = add_session(&mut next, &id, device);
     publish_session(&state, &mut store, next, &cookie, None)
+}
+
+#[derive(Deserialize)]
+struct SetPassword {
+    password: String,
+    confirm: String,
+}
+
+fn weak_password(password: &str) -> bool {
+    let normalized = password.to_ascii_lowercase();
+    matches!(
+        normalized.as_str(),
+        "000000" | "123456" | "111111" | "password" | "qwerty" | "12345678"
+    ) || password.chars().count() >= PASSWORD_MIN
+        && password
+            .chars()
+            .all(|character| character == password.chars().next().unwrap_or('\0'))
+}
+
+async fn set_password(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Json(request): Json<SetPassword>,
+) -> Result<Response, ApiError> {
+    same_origin(&state, &headers)?;
+    let challenge = challenge_key(&headers)?;
+    limit_recovery(&state, &headers).await?;
+    if request.password.chars().count() < PASSWORD_MIN
+        || request.password.chars().count() > PASSWORD_MAX
+        || request.password != request.confirm
+    {
+        return Err(ApiError::bad());
+    }
+    if weak_password(&request.password) {
+        return Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY));
+    }
+    let (id, device, index_salt) = {
+        let mut store = state.service.workspace.lock().await;
+        let workspace = store.as_ref().ok_or_else(ApiError::unauthorized)?;
+        let pending = workspace
+            .web
+            .password_challenges
+            .get(&challenge)
+            .filter(|item| item.expires_at > Utc::now())
+            .ok_or_else(ApiError::unauthorized)?;
+        let id = pending.member_id.clone();
+        let device = pending.device.clone();
+        let index_salt = match &workspace.web.password_index_salt {
+            Some(salt) => salt.clone(),
+            None => {
+                // Commit the initial index salt before any request starts its
+                // KDF so parallel setups cannot strand one another's index.
+                let salt = URL_SAFE_NO_PAD.encode(random_bytes::<16>());
+                let mut next = workspace.clone();
+                next.web.password_index_salt = Some(salt.clone());
+                state.service.save(&next)?;
+                *store = Some(next);
+                salt
+            }
+        };
+        (id, device, index_salt)
+    };
+    let (hashed, lookup) = tokio::try_join!(
+        password_hash(
+            &state,
+            request.password.clone(),
+            random_bytes::<16>().to_vec()
+        ),
+        password_hash(&state, request.password, index_salt.as_bytes().to_vec()),
+    )?;
+    let mut store = state.service.workspace.lock().await;
+    let mut next = store.as_ref().ok_or_else(ApiError::unauthorized)?.clone();
+    if !next.web.password_challenges.contains_key(&challenge) {
+        return Err(ApiError::unauthorized());
+    }
+    if next.web.users.iter().any(|(other_id, account)| {
+        other_id != &id
+            && account
+                .password_lookup
+                .as_ref()
+                .is_some_and(|old| bool::from(old.as_bytes().ct_eq(lookup.as_bytes())))
+    }) {
+        return Err(ApiError::conflict());
+    }
+    let pending = next
+        .web
+        .password_challenges
+        .remove(&challenge)
+        .ok_or_else(ApiError::unauthorized)?;
+    if pending.expires_at <= Utc::now() {
+        return Err(ApiError::unauthorized());
+    }
+    let account = next
+        .web
+        .users
+        .get_mut(&id)
+        .ok_or_else(ApiError::unauthorized)?;
+    account.password_hash = Some(hashed);
+    account.password_lookup = Some(lookup);
+    // Completing a new password or recovery reset revokes every older device
+    // session; active legacy sessions remain untouched until this point.
+    next.web
+        .sessions
+        .retain(|_, session| session.member_id != id);
+    let cookie = add_session(&mut next, &id, device);
+    let response = publish_session(&state, &mut store, next, &cookie, None)?;
+    Ok(set_named_cookie(response, RESET_COOKIE, "", 0))
 }
 
 fn verify_setup(state: &WebState, code: &str) -> Result<(), ApiError> {
@@ -359,7 +764,7 @@ async fn enroll(
     Json(request): Json<Enroll>,
 ) -> Result<Response, ApiError> {
     same_origin(&state, &headers)?;
-    limit(&state).await?;
+    limit_recovery(&state, &headers).await?;
     verify_setup(&state, &request.code)?;
     let device = label(&request.device)?;
     let mut store = state.service.workspace.lock().await;
@@ -406,6 +811,9 @@ async fn enroll(
             notifications: Default::default(),
             preferences: Some(preferences),
             preferences_revision: 0,
+            password_hash: None,
+            password_lookup: None,
+            recovery_enabled: true,
         },
     );
     actor.device.clone_from(&device);
@@ -415,8 +823,8 @@ async fn enroll(
         "Browser owner created".into(),
         String::new(),
     );
-    let cookie = add_session(&mut next, &id, device);
-    publish_session(&state, &mut store, next, &cookie, Some(code))
+    let challenge = issue_challenge(&mut next, &id, device);
+    prompt_response(&state, &mut store, next, &id, challenge, Some(code))
 }
 
 async fn recover(
@@ -425,7 +833,7 @@ async fn recover(
     Json(request): Json<Login>,
 ) -> Result<Response, ApiError> {
     same_origin(&state, &headers)?;
-    limit(&state).await?;
+    limit_recovery(&state, &headers).await?;
     verify_setup(&state, &request.code)?;
     let device = label(&request.device)?;
     let mut store = state.service.workspace.lock().await;
@@ -433,28 +841,24 @@ async fn recover(
     let owner = next
         .web
         .users
-        .values_mut()
-        .find(|a| a.member.role == Role::Owner)
+        .iter_mut()
+        .find(|(_, a)| a.member.role == Role::Owner)
+        .map(|(id, account)| (id.clone(), account))
         .ok_or_else(ApiError::unauthorized)?;
+    let (id, owner) = owner;
     let mut actor = owner.member.clone();
     actor.device.clone_from(&device);
     let code = token();
     owner.code_hash = digest(&code);
-    next.web.sessions.retain(|_, s| s.member_id != actor.id);
+    owner.recovery_enabled = true;
     record(
         &mut next,
         &actor,
-        "Owner access code recovered; prior sessions revoked".into(),
+        "Owner recovery code rotated; password reset required".into(),
         String::new(),
     );
-    let cookie = add_session(&mut next, &actor.id, device);
-    publish_session(&state, &mut store, next, &cookie, Some(code))
-}
-
-#[derive(Serialize)]
-struct OwnerCode {
-    status: BrowserStatus,
-    code: String,
+    let challenge = issue_challenge(&mut next, &id, device);
+    prompt_response(&state, &mut store, next, &id, challenge, Some(code))
 }
 
 fn publish_session(
@@ -481,7 +885,7 @@ fn publish_session(
     state.service.save(&next)?;
     *store = Some(next);
     let res = match code {
-        Some(code) => Json(OwnerCode { status, code }).into_response(),
+        Some(code) => Json(serde_json::json!({"status": status, "code": code})).into_response(),
         None => Json(status).into_response(),
     };
     Ok(set_cookie(res, cookie, SESSION_HOURS * 3600))
@@ -502,18 +906,30 @@ async fn logout(State(state): State<WebState>, headers: HeaderMap) -> Result<Res
 async fn admin(
     State(state): State<WebState>,
     headers: HeaderMap,
-) -> Result<Json<Vec<Member>>, ApiError> {
+) -> Result<Json<Vec<AccountSummary>>, ApiError> {
     let store = state.service.workspace.lock().await;
     let workspace = store.as_ref().ok_or_else(ApiError::unauthorized)?;
-    owner_web(workspace, &headers)?;
+    let actor = membership::manager(workspace, &headers)?;
     Ok(Json(
         workspace
             .web
             .users
             .values()
-            .map(|a| a.member.clone())
+            .filter(|a| membership::can_view_account(actor.role, a.member.role))
+            .map(|a| AccountSummary {
+                member: a.member.clone(),
+                has_password: a.password_hash.is_some(),
+                recovery_enabled: a.recovery_enabled,
+            })
             .collect(),
     ))
+}
+
+#[derive(Serialize)]
+struct AccountSummary {
+    member: Member,
+    has_password: bool,
+    recovery_enabled: bool,
 }
 
 #[derive(Deserialize)]
@@ -536,8 +952,10 @@ async fn add_account(
     same_origin(&state, &headers)?;
     let mut store = state.service.workspace.lock().await;
     let mut next = store.as_ref().ok_or_else(ApiError::unauthorized)?.clone();
-    let actor = owner_web(&next, &headers)?;
-    if request.role == Role::Owner || next.web.users.len() >= MAX_MEMBERS {
+    let actor = membership::manager(&next, &headers)?;
+    if !membership::can_manage_account(actor.role, request.role)
+        || next.web.users.len() >= MAX_MEMBERS
+    {
         return Err(ApiError::forbidden());
     }
     let member = member(
@@ -547,16 +965,14 @@ async fn add_account(
         },
         request.role,
     )?;
-    if next
-        .web
-        .users
-        .values()
-        .any(|a| a.member.name.eq_ignore_ascii_case(&member.name))
-    {
+    if next.web.users.values().any(|a| {
+        (membership::can_view_account(actor.role, a.member.role) || a.member.id == actor.id)
+            && a.member.name.eq_ignore_ascii_case(&member.name)
+    }) {
         return Err(ApiError::conflict());
     }
     let code = token();
-    let preferences = preferences::for_account(&next, &actor.id);
+    let preferences = membership::account_defaults(&next);
     next.web.users.insert(
         member.id.clone(),
         Account {
@@ -565,6 +981,9 @@ async fn add_account(
             notifications: Default::default(),
             preferences: Some(preferences),
             preferences_revision: 0,
+            password_hash: None,
+            password_lookup: None,
+            recovery_enabled: true,
         },
     );
     record(
@@ -586,26 +1005,62 @@ async fn rotate_account(
     same_origin(&state, &headers)?;
     let mut store = state.service.workspace.lock().await;
     let mut next = store.as_ref().ok_or_else(ApiError::unauthorized)?.clone();
-    let actor = owner_web(&next, &headers)?;
+    let actor = membership::manager(&next, &headers)?;
     let account = next
         .web
         .users
         .get_mut(&id)
-        .filter(|a| a.member.role != Role::Owner)
+        .filter(|a| membership::can_manage_account(actor.role, a.member.role))
         .ok_or_else(ApiError::missing)?;
     let code = token();
     account.code_hash = digest(&code);
+    account.recovery_enabled = true;
     let member = account.member.clone();
-    next.web.sessions.retain(|_, s| s.member_id != id);
+    next.web
+        .password_challenges
+        .retain(|_, challenge| challenge.member_id != id);
     record(
         &mut next,
         &actor,
-        format!("Access code rotated for {}", member.name),
+        format!("Recovery code rotated for {}", member.name),
         String::new(),
     );
     state.service.save(&next)?;
     *store = Some(next);
     Ok(Json(AccountCode { code, member }))
+}
+
+async fn disable_recovery(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    RoutePath(id): RoutePath<String>,
+) -> Result<StatusCode, ApiError> {
+    same_origin(&state, &headers)?;
+    let mut store = state.service.workspace.lock().await;
+    let mut next = store.as_ref().ok_or_else(ApiError::unauthorized)?.clone();
+    let actor = membership::manager(&next, &headers)?;
+    let name = {
+        let account = next
+            .web
+            .users
+            .get_mut(&id)
+            .filter(|a| membership::can_manage_account(actor.role, a.member.role))
+            .ok_or_else(ApiError::missing)?;
+        account.recovery_enabled = false;
+        account.member.name.clone()
+    };
+    next.web
+        .password_challenges
+        .retain(|_, challenge| challenge.member_id != id);
+    record(
+        &mut next,
+        &actor,
+        format!("Recovery code disabled for {name}"),
+        String::new(),
+    );
+    state.service.save(&next)?;
+    *store = Some(next);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn revoke_account(
@@ -616,14 +1071,19 @@ async fn revoke_account(
     same_origin(&state, &headers)?;
     let mut store = state.service.workspace.lock().await;
     let mut next = store.as_ref().ok_or_else(ApiError::unauthorized)?.clone();
-    let actor = owner_web(&next, &headers)?;
-    let account = next.web.users.get(&id).ok_or_else(ApiError::missing)?;
-    if account.member.role == Role::Owner {
-        return Err(ApiError::forbidden());
-    }
+    let actor = membership::manager(&next, &headers)?;
+    let account = next
+        .web
+        .users
+        .get(&id)
+        .filter(|a| membership::can_manage_account(actor.role, a.member.role))
+        .ok_or_else(ApiError::missing)?;
     let name = account.member.name.clone();
     next.web.users.remove(&id);
     next.web.sessions.retain(|_, s| s.member_id != id);
+    next.web
+        .password_challenges
+        .retain(|_, challenge| challenge.member_id != id);
     record(
         &mut next,
         &actor,
@@ -635,10 +1095,22 @@ async fn revoke_account(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Serialize)]
+struct WebAuditEntry {
+    id: String,
+    #[serde(flatten)]
+    change: Change,
+}
+
+#[derive(Deserialize)]
+struct DeleteAuditEntries {
+    ids: Vec<String>,
+}
+
 async fn web_audit(
     State(state): State<WebState>,
     headers: HeaderMap,
-) -> Result<Json<Vec<Change>>, ApiError> {
+) -> Result<Json<Vec<WebAuditEntry>>, ApiError> {
     let store = state.service.workspace.lock().await;
     let workspace = store.as_ref().ok_or_else(ApiError::unauthorized)?;
     authenticate_web(workspace, &headers)?;
@@ -647,8 +1119,112 @@ async fn web_audit(
             .audit
             .iter()
             .rev()
+            .filter(|entry| !membership::recovery_activity(workspace, entry))
             .take(100)
-            .map(|a| a.change.clone())
+            .map(|entry| WebAuditEntry {
+                id: entry.id.clone(),
+                change: entry.change.clone(),
+            })
             .collect(),
     ))
+}
+
+async fn clear_web_audit(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Json(request): Json<DeleteAuditEntries>,
+) -> Result<StatusCode, ApiError> {
+    same_origin(&state, &headers)?;
+    let mut store = state.service.workspace.lock().await;
+    let mut next = store.as_ref().ok_or_else(ApiError::unauthorized)?.clone();
+    owner_web(&next, &headers)?;
+    if request.ids.is_empty()
+        || request.ids.len() > 100
+        || request.ids.iter().any(|id| id.is_empty() || id.len() > 128)
+    {
+        return Err(ApiError::bad());
+    }
+    let selected: BTreeSet<String> = request.ids.iter().cloned().collect();
+    if selected.len() != request.ids.len() {
+        return Err(ApiError::bad());
+    }
+    let visible_ids: BTreeSet<_> = next
+        .audit
+        .iter()
+        .rev()
+        .filter(|entry| !membership::recovery_activity(&next, entry))
+        .take(100)
+        .map(|entry| entry.id.as_str())
+        .collect();
+    if selected.iter().any(|id| !visible_ids.contains(id.as_str())) {
+        return Err(ApiError::conflict());
+    }
+    next.audit.retain(|entry| !selected.contains(&entry.id));
+    state.service.save(&next)?;
+    *store = Some(next);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod credential_snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn in_flight_authentication_rejects_replaced_credentials() {
+        let mut account: Account = serde_json::from_value(serde_json::json!({
+            "member": { "id": "test", "name": "Test", "device": "Browser", "role": "dispatcher", "joined_at": "2026-01-01T00:00:00Z" },
+            "code_hash": "old-recovery-digest",
+            "password_hash": "old-password-hash",
+            "password_lookup": "old-password-lookup"
+        }))
+        .expect("legacy account can be restored");
+
+        assert!(recovery_matches(&account, "old-recovery-digest"));
+        account.code_hash = "rotated-digest".into();
+        assert!(!recovery_matches(&account, "old-recovery-digest"));
+        assert!(recovery_matches(&account, "rotated-digest"));
+        account.recovery_enabled = false;
+        assert!(!recovery_matches(&account, "rotated-digest"));
+
+        assert!(password_still_current(
+            &account,
+            "old-password-lookup",
+            "old-password-hash"
+        ));
+        account.password_hash = Some("new-password-hash".into());
+        assert!(!password_still_current(
+            &account,
+            "old-password-lookup",
+            "old-password-hash"
+        ));
+    }
+}
+
+#[cfg(test)]
+mod password_migration_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_accounts_keep_their_recovery_code_and_sessions() {
+        // Shape written before password support. Deserialization must not force
+        // existing team members to enroll again or drop their browser sessions.
+        let legacy = serde_json::json!({
+            "users": {"member-1": {
+                "member": {"id":"member-1","name":"CI fixture","device":"Browser","role":"dispatcher","joined_at":"2026-01-01T00:00:00Z"},
+                "code_hash":"legacy-code-digest"
+            }},
+            "sessions": {"session-digest": {
+                "member_id":"member-1","device":"existing-browser","expires_at":"2099-01-01T00:00:00Z"
+            }}
+        });
+        let migrated: Accounts =
+            serde_json::from_value(legacy).expect("legacy Accounts shape must load");
+        let account = migrated.users.get("member-1").expect("member preserved");
+        assert_eq!(account.code_hash, "legacy-code-digest");
+        assert!(account.recovery_enabled);
+        assert!(account.password_hash.is_none());
+        assert!(account.password_lookup.is_none());
+        assert!(migrated.sessions.contains_key("session-digest"));
+        assert!(migrated.password_challenges.is_empty());
+    }
 }

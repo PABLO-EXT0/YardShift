@@ -107,9 +107,12 @@ try {
   await owner.locator('#web-device').fill('owner-browser');
   await owner.locator('#team-web-auth button[type="submit"]').click();
   const issuedCode = (await owner.locator('#web-issued-code').inputValue()).trim();
-  assert.ok(issuedCode.length >= 32, 'Owner setup must issue a high-entropy persistent account code.');
-  assert.notEqual(issuedCode, setupCode, 'Owner login code must differ from the server setup secret.');
-  await owner.locator('#web-auth-continue').click();
+  assert.ok(issuedCode.length >= 32, 'Owner setup must issue a high-entropy reusable recovery code.');
+  assert.notEqual(issuedCode, setupCode, 'Owner recovery code must differ from the server setup secret.');
+  const ownerPassword = 'Fixture-owner-password-1';
+  await owner.locator('#web-new-password').fill(ownerPassword);
+  await owner.locator('#web-confirm-password').fill(ownerPassword);
+  await owner.locator('#web-set-password').click();
   await owner.locator('#team-web-auth').waitFor({ state: 'detached' });
   assert.equal(await owner.locator('#web-code').count(), 0, 'Setup code must be cleared from the auth form.');
 
@@ -127,6 +130,7 @@ try {
   const ownerSession = await sameOriginJson(owner, '/web/session');
   assert.equal(ownerSession.status, 200);
   assert.equal(ownerSession.body.member?.role, 'owner');
+  assert.ok(!JSON.stringify(ownerSession.body).includes(ownerPassword), 'Session JSON must never disclose password material.');
   const preferenceDate = new Date().toISOString().slice(0, 10);
   const preferenceBoard = page => sameOriginJson(page, `/web/board/${preferenceDate}`);
   const updateRules = async (page, patch) => {
@@ -145,7 +149,7 @@ try {
   assert.equal(ownerDefaults.status, 200);
   assert.equal(ownerDefaults.body.data.revision, initialOwner.body.data.revision);
   assert.equal(ownerDefaults.body.preferences_revision, 1);
-  await owner.getByRole('button', { name: 'Team admin' }).click();
+  await owner.getByRole('button', { name: 'Team admin', exact: true }).click();
   await owner.locator('#web-add-account input[name="name"]').fill('CI Manager');
   await owner.locator('#web-add-account select[name="role"]').selectOption('dispatcher');
   await owner.locator('#web-add-account button[type="submit"]').click();
@@ -169,19 +173,28 @@ try {
   assert.notEqual(dispatcherCode, viewerCode, 'Different people must receive different codes.');
   assert.ok(dispatcherId && viewerId, 'Admin must return member IDs for revoke/rotate actions.');
 
-  async function login(context, code, device) {
+  async function login(context, credential, device, newPassword = null) {
+    await context.setExtraHTTPHeaders({ 'x-real-ip': `fixture-${device}` });
     const page = await context.newPage();
     await page.goto(`${origin}/`, { waitUntil: 'domcontentloaded' });
     await page.locator('#web-auth-mode').selectOption('login');
-    await page.locator('#web-code').fill(code);
+    await page.locator('#web-code').fill(credential);
     await page.locator('#web-device').fill(device);
     await page.locator('#team-web-auth button[type="submit"]').click();
+    let password = credential;
+    if (/^[A-Za-z0-9_-]{43}$/.test(credential)) {
+      assert.equal((await sameOriginJson(page, '/web/session')).body.member, null, 'Recovery code must not grant board access before a password is set.');
+      password = newPassword ?? `Fixture-${device}-password`;
+      await page.locator('#web-new-password').fill(password);
+      await page.locator('#web-confirm-password').fill(password);
+      await page.locator('#web-set-password').click();
+    }
     await page.locator('#team-web-auth').waitFor({ state: 'detached' });
     const session = await sameOriginJson(page, '/web/session');
     assert.equal(session.status, 200);
-    assert.ok(session.body.member, 'Successful access-code login must set a browser session.');
+    assert.ok(session.body.member, 'Successful password or completed recovery setup must set a browser session.');
     assert.equal(await page.locator('#web-code').count(), 0, 'Login code must be cleared from the auth form.');
-    return { page, session: session.body };
+    return { page, session: session.body, password };
   }
 
   const dispatchContext = await browser.newContext({ ignoreHTTPSErrors: true });
@@ -190,7 +203,7 @@ try {
   assert.equal(dispatch.session.member.name, 'CI Manager');
 
   const secondDeviceContext = await browser.newContext({ ignoreHTTPSErrors: true });
-  const secondDevice = await login(secondDeviceContext, dispatcherCode, 'dispatcher-phone');
+  const secondDevice = await login(secondDeviceContext, dispatch.password, 'dispatcher-phone', dispatch.password);
   assert.equal(secondDevice.session.member.id, dispatch.session.member.id, "Same person's code must identify the same account on a second device.");
   assert.notEqual(secondDevice.session.member.device, dispatch.session.member.device, 'Each device session should record its own device label.');
 
@@ -364,6 +377,9 @@ try {
   const viewerContext = await browser.newContext({ ignoreHTTPSErrors: true });
   const viewer = await login(viewerContext, viewerCode, 'viewer-tablet');
   assert.equal(viewer.session.member.role, 'viewer');
+  const viewerAudit = await sameOriginJson(viewer.page, '/web/audit');
+  const viewerDeniedAuditDelete = await sameOriginJson(viewer.page, '/web/audit', 'DELETE', { ids: [viewerAudit.body[0].id] });
+  assert.equal(viewerDeniedAuditDelete.status, 403, 'Viewers must not delete selected workspace audit history.');
   const viewerBoard = await sameOriginJson(viewer.page, `/web/board/${date}`);
   assert.equal(viewerBoard.status, 200, 'Viewer should be able to read the board.');
   assert.equal((await sameOriginJson(viewer.page, '/web/notifications')).body.preferences.topic, '', 'Viewer can manage personal notifications, never someone else’s.');
@@ -374,13 +390,140 @@ try {
   const noAdmin = await sameOriginJson(viewer.page, '/web/admin', 'POST', { name: 'Nope', role: 'dispatcher' });
   assert.equal(noAdmin.status, 403, 'Viewer must not issue account codes.');
 
+  // The recovery account remains a real, distinct account. A delegated
+  // administrator gets only the dispatcher directory and management scope.
+  await owner.locator('#web-add-account input[name="name"]').fill('CI Team Administrator');
+  await owner.locator('#web-add-account select[name="role"]').selectOption('team_admin');
+  await owner.locator('#web-add-account button[type="submit"]').click();
+  const teamAdminCard = owner.locator('.ys-web-account').filter({ hasText: 'CI Team Administrator' });
+  await teamAdminCard.locator('[data-rotate]').waitFor();
+  const teamAdminCode = (await owner.locator('#web-account-code #web-issued-code').inputValue()).trim();
+  const teamAdminContext = await browser.newContext({ ignoreHTTPSErrors: true });
+  const teamAdmin = await login(teamAdminContext, teamAdminCode, 'admin-browser', '563907');
+  assert.equal(teamAdmin.session.member.role, 'team_admin');
+  const ownerId = ownerSession.body.member.id;
+  const adminDirectory = await sameOriginJson(teamAdmin.page, '/web/admin');
+  assert.equal(adminDirectory.status, 200);
+  assert.deepEqual(adminDirectory.body.map(({ member }) => member.id), [dispatcherId]);
+  const fullDirectory = await sameOriginJson(owner, '/web/admin');
+  assert.ok(fullDirectory.body.some(({ member }) => member.id === ownerId && member.role === 'owner'));
+  assert.ok(fullDirectory.body.some(({ member }) => member.id === teamAdmin.session.member.id));
+  assert.equal((await sameOriginJson(dispatch.page, '/web/admin')).status, 403);
+  assert.equal((await sameOriginJson(viewer.page, '/web/admin')).status, 403);
+
+  await teamAdmin.page.getByRole('button', { name: 'Team admin', exact: true }).click();
+  await teamAdmin.page.locator('.ys-web-account').filter({ hasText: 'CI Manager' }).waitFor();
+  assert.equal(await teamAdmin.page.locator('.ys-web-account').count(), 1);
+  assert.deepEqual(await teamAdmin.page.locator('#web-add-account select[name="role"] option').evaluateAll(nodes => nodes.map(node => node.value)), ['dispatcher']);
+  for (const role of ['owner', 'team_admin', 'viewer']) {
+    assert.equal((await sameOriginJson(teamAdmin.page, '/web/admin', 'POST', { name: 'No escalation', role })).status, 403);
+  }
+  for (const id of [ownerId, teamAdmin.session.member.id, viewerId, '000000000000000000000000']) {
+    assert.equal((await sameOriginJson(teamAdmin.page, `/web/admin/${id}/rotate`, 'POST')).status, 404);
+    assert.equal((await sameOriginJson(teamAdmin.page, `/web/admin/${id}`, 'DELETE')).status, 404);
+    assert.equal((await sameOriginJson(teamAdmin.page, `/web/admin/${id}/recovery`, 'DELETE')).status, 404);
+  }
+  assert.equal((await sameOriginJson(owner, '/web/session')).body.member.role, 'owner');
+  assert.equal((await updateRules(teamAdmin.page, { retention_days: 1 })).status, 403);
+  assert.equal((await sameOriginJson(teamAdmin.page, '/web/read', 'POST', {
+    kind: 'preview_initial_import', json: initialImportFixture,
+  })).status, 403);
+  assert.equal((await sameOriginJson(teamAdmin.page, '/web/action', 'POST', {
+    date, revision: coworkerEdit.body.data.revision, kind: 'import_initial',
+    json: initialImportFixture, confirmed: true,
+  })).status, 403);
+
+  const adminBoard = await sameOriginJson(teamAdmin.page, `/web/board/${date}`);
+  assert.equal(adminBoard.status, 200);
+  assert.ok(adminBoard.body.rows.some(row => row.name === 'Fictional Owner Driver'), 'Owner edits remain shared.');
+  assert.equal(adminBoard.body.data.updated_by, '', 'Shared board metadata must not identify the recovery account.');
+  assert.ok(!JSON.stringify(adminBoard.body).includes(ownerId));
+  assert.equal((await sameOriginJson(owner, `/web/board/${date}`)).body.data.updated_by, ownerId);
+  const adminEdit = await sameOriginJson(teamAdmin.page, '/web/action', 'POST', {
+    date, revision: adminBoard.body.data.revision, kind: 'add_assignment_row',
+    row: { name: 'Fictional Team Admin Driver', truck: '' },
+  });
+  assert.equal(adminEdit.status, 200, 'Team administrators can edit assignments like dispatchers.');
+  const adminCreated = await sameOriginJson(teamAdmin.page, '/web/admin', 'POST', {
+    name: 'CI Scoped Dispatcher', role: 'dispatcher',
+  });
+  assert.equal(adminCreated.status, 200);
+  assert.equal(adminCreated.body.member.role, 'dispatcher');
+  const scopedId = adminCreated.body.member.id;
+  const scopedContext = await browser.newContext({ ignoreHTTPSErrors: true });
+  const scopedDispatcher = await login(scopedContext, adminCreated.body.code, 'scoped-browser');
+  assert.deepEqual((await preferenceBoard(scopedDispatcher.page)).body.data.settings,
+    (await preferenceBoard(owner)).body.data.settings, 'Scoped invites use workspace recovery defaults, not the admin’s preferences.');
+  const adminRotated = await sameOriginJson(teamAdmin.page, `/web/admin/${scopedId}/rotate`, 'POST');
+  assert.equal(adminRotated.status, 200);
+  assert.notEqual(adminRotated.body.code, adminCreated.body.code);
+  assert.equal((await sameOriginJson(teamAdmin.page, `/web/admin/${scopedId}/recovery`, 'DELETE')).status, 204);
+  assert.equal((await sameOriginJson(scopedDispatcher.page, '/web/session')).body.member.id, scopedId);
+  assert.equal((await sameOriginJson(teamAdmin.page, `/web/admin/${scopedId}`, 'DELETE')).status, 204);
+  assert.equal((await sameOriginJson(scopedDispatcher.page, '/web/session')).body.member, null);
+  await scopedContext.close();
+
   const audit = await sameOriginJson(owner, '/web/audit');
   assert.equal(audit.status, 200);
+  for (const page of [teamAdmin.page, dispatch.page, viewer.page]) {
+    const sharedAudit = await sameOriginJson(page, '/web/audit');
+    assert.equal(sharedAudit.status, 200);
+    assert.deepEqual(sharedAudit.body, audit.body, 'All accounts see the same shared audit history.');
+  }
+  assert.ok(audit.body.some(entry => entry.name === 'CI Team Administrator'), 'Delegated actions remain attributable.');
+  assert.ok(audit.body.every(entry => entry.name !== 'CI Owner' && entry.device !== 'owner-browser'));
+  const privateStore = JSON.parse(await readFile(storePath, 'utf8'));
+  assert.ok(privateStore.audit.some(entry => entry.member_id === ownerId),
+    'Recovery account activity remains in the private operator record.');
   const auditText = JSON.stringify(audit.body);
-  for (const secret of [setupCode, issuedCode, dispatcherCode, viewerCode, fixtureTopic]) {
+  for (const secret of [setupCode, issuedCode, dispatcherCode, viewerCode, teamAdminCode, adminCreated.body.code, adminRotated.body.code, fixtureTopic, ownerPassword, dispatch.password, teamAdmin.password, scopedDispatcher.password, viewer.password]) {
     assert.ok(!auditText.includes(secret), 'Audit output must not leak setup/access codes.');
   }
-  for (const context of [ownerContext, dispatchContext, secondDeviceContext, viewerContext]) {
+
+  const auditBeforeClear = await sameOriginJson(owner, '/web/audit');
+  assert.ok(auditBeforeClear.body.length > 2, 'Fixture should have audit history to select from.');
+  const boardBeforeClear = await sameOriginJson(owner, `/web/board/${date}`);
+  const accountsBeforeClear = await sameOriginJson(owner, '/web/admin');
+  const deniedAuditClear = await sameOriginJson(dispatch.page, '/web/audit', 'DELETE', { ids: [auditBeforeClear.body[0].id] });
+  assert.equal(deniedAuditClear.status, 403, 'Editors must not delete selected workspace audit history.');
+  const deniedAdminDelete = await sameOriginJson(teamAdmin.page, '/web/audit', 'DELETE', { ids: [auditBeforeClear.body[0].id] });
+  assert.equal(deniedAdminDelete.status, 403, 'Team administrators must not delete selected audit history.');
+  const privateEntryId = privateStore.audit.find(entry => entry.member_id === ownerId).id;
+  assert.ok(privateEntryId);
+  const deniedPrivateDelete = await sameOriginJson(owner, '/web/audit', 'DELETE', {
+    ids: [auditBeforeClear.body[0].id, privateEntryId],
+  });
+  assert.equal(deniedPrivateDelete.status, 409, 'Private recovery activity must never be selectable for deletion.');
+  assert.equal(await teamAdmin.page.locator('#web-clear-audit').count(), 0, 'Team administrators must not see the delete control.');
+  assert.deepEqual((await sameOriginJson(owner, '/web/audit')).body, auditBeforeClear.body, 'A denied editor delete must leave the audit log intact.');
+  assert.equal(await owner.locator('#web-clear-audit').count(), 1, 'Only the owner UI should show selected-entry deletion.');
+  assert.equal(await dispatch.page.locator('#web-clear-audit').count(), 0, 'Dispatcher UI must not expose selected-entry deletion.');
+  await owner.locator('#web-audit-details summary').click();
+  const selectedIds = auditBeforeClear.body.slice(0, 2).map(entry => entry.id);
+  for (const id of selectedIds) await owner.locator(`#web-audit-list input[data-audit-id="${id}"]`).check();
+  assert.equal(await owner.locator('#web-clear-audit').textContent(), 'Delete selected activity (2)');
+  owner.once('dialog', dialog => dialog.dismiss());
+  await owner.locator('#web-clear-audit').click();
+  assert.deepEqual((await sameOriginJson(owner, '/web/audit')).body, auditBeforeClear.body, 'Canceling confirmation must make no changes.');
+  owner.once('dialog', dialog => dialog.accept());
+  await owner.locator('#web-clear-audit').click();
+  await owner.getByText('Deleted 2 selected activity entries.', { exact: true }).waitFor();
+  assert.equal(await owner.locator('#web-clear-audit').isDisabled(), true, 'Delete button returns to disabled when no rows remain selected.');
+  const afterSelectedDelete = await sameOriginJson(owner, '/web/audit');
+  assert.equal(afterSelectedDelete.status, 200);
+  assert.deepEqual(afterSelectedDelete.body.map(entry => entry.id), auditBeforeClear.body.filter(entry => !selectedIds.includes(entry.id)).map(entry => entry.id), 'Owner deletion removes only the selected entry IDs and preserves all unselected history.');
+  const staleDelete = await sameOriginJson(owner, '/web/audit', 'DELETE', { ids: [selectedIds[0]] });
+  assert.equal(staleDelete.status, 409, 'Unknown/stale entry IDs are rejected without deleting other entries.');
+  assert.deepEqual((await sameOriginJson(owner, '/web/audit')).body, afterSelectedDelete.body, 'A stale delete request must leave audit history untouched.');
+  assert.deepEqual((await sameOriginJson(owner, `/web/board/${date}`)).body, boardBeforeClear.body, 'Selected audit deletion must not change board data or revision.');
+  assert.deepEqual((await sameOriginJson(owner, '/web/admin')).body, accountsBeforeClear.body, 'Selected audit deletion must not change team accounts.');
+  await owner.reload();
+  assert.deepEqual((await sameOriginJson(owner, '/web/audit')).body, afterSelectedDelete.body, 'Selective deletion must persist across reload.');
+  assert.deepEqual((await sameOriginJson(teamAdmin.page, '/web/audit')).body, afterSelectedDelete.body);
+  const persistedAfterDelete = JSON.parse(await readFile(storePath, 'utf8'));
+  assert.ok(persistedAfterDelete.audit.some(entry => entry.id === privateEntryId));
+  await owner.getByRole('button', { name: 'Team admin', exact: true }).click();
+  for (const context of [ownerContext, dispatchContext, secondDeviceContext, viewerContext, teamAdminContext]) {
     const state = await context.storageState();
     const persistent = JSON.stringify(state.origins ?? []);
     assert.ok(!persistent.includes(dispatcherCode) && !persistent.includes(viewerCode), 'Access codes must not be stored in browser local/session storage.');
@@ -400,13 +543,85 @@ try {
   const newCode = (await owner.locator('#web-account-code #web-issued-code').inputValue()).trim();
   assert.ok(newCode?.length >= 32 && newCode !== dispatcherCode, 'Rotation must issue a distinct high-entropy code.');
   const staleSession = await sameOriginJson(dispatch.page, '/web/session');
-  assert.equal(staleSession.body.member, null, 'Rotating a code must invalidate existing sessions.');
-  assert.equal((await sameOriginJson(secondDevice.page, '/web/session')).body.member, null, 'Rotation must sign the same account out on every device.');
+  assert.equal(staleSession.body.member?.id, dispatcherId, 'Rotating a recovery code must not sign out an active password session.');
+  assert.equal((await sameOriginJson(secondDevice.page, '/web/session')).body.member?.id, dispatcherId, 'Recovery-code rotation must preserve other device sessions.');
   const oldLogin = await sameOriginJson(owner, '/web/login', 'POST', { code: dispatcherCode, device: 'old-code-check' });
   assert.notEqual(oldLogin.status, 200, 'Rotated access code must no longer log in.');
   const freshContext = await browser.newContext({ ignoreHTTPSErrors: true });
-  const fresh = await login(freshContext, newCode, 'dispatcher-new-device');
+  const fresh = await login(freshContext, newCode, 'dispatcher-new-device', 'Fixture-dispatcher-recovered-password');
   assert.equal(fresh.session.member.id, dispatcherId);
+  assert.equal((await sameOriginJson(dispatch.page, '/web/session')).body.member, null, 'Password reset through the recovery code must revoke all old device sessions.');
+  assert.equal((await sameOriginJson(secondDevice.page, '/web/session')).body.member, null, 'Password reset must revoke sessions on every device.');
+  const secondRecoveryContext = await browser.newContext({ ignoreHTTPSErrors: true });
+  const recoveredAgain = await login(secondRecoveryContext, newCode, 'dispatcher-recovery-again', 'Fixture-dispatcher-recovered-again');
+  assert.equal(recoveredAgain.session.member.id, dispatcherId, 'Recovery code remains usable after a password reset.');
+  assert.equal((await sameOriginJson(fresh.page, '/web/session')).body.member, null, 'A subsequent recovery reset must revoke the earlier session.');
+  const oldPassword = await sameOriginJson(secondDevice.page, '/web/login', 'POST', { code: fresh.password, device: 'old-password-check' });
+  assert.equal(oldPassword.status, 401, 'Password replaced by recovery must no longer authenticate.');
+
+  const duplicateContext = await browser.newContext({ ignoreHTTPSErrors: true });
+  await duplicateContext.setExtraHTTPHeaders({ 'x-real-ip': 'duplicate-password-test' });
+  const duplicatePage = await duplicateContext.newPage();
+  await duplicatePage.goto(`${origin}/`, { waitUntil: 'domcontentloaded' });
+  await duplicatePage.locator('#web-code').fill(viewerCode);
+  await duplicatePage.locator('#web-device').fill('duplicate-password-test');
+  await duplicatePage.locator('#team-web-auth button[type="submit"]').click();
+  await duplicatePage.locator('#web-new-password').waitFor();
+  const weak = await sameOriginJson(duplicatePage, '/web/password', 'POST', { password: '123456', confirm: '123456' });
+  assert.equal(weak.status, 422, 'Obvious common passwords must be rejected without a composition rule.');
+  const duplicate = await sameOriginJson(duplicatePage, '/web/password', 'POST', { password: recoveredAgain.password, confirm: recoveredAgain.password });
+  assert.equal(duplicate.status, 409, 'Two team accounts must not share the same password.');
+  const viewerUniquePassword = 'Fixture-viewer-reset-password';
+  await duplicatePage.locator('#web-new-password').fill(viewerUniquePassword);
+  await duplicatePage.locator('#web-confirm-password').fill(viewerUniquePassword);
+  await duplicatePage.locator('#web-set-password').click();
+  await duplicatePage.locator('#team-web-auth').waitFor({ state: 'detached' });
+
+  owner.once('dialog', dialog => dialog.accept());
+  await owner.locator(`.ys-web-account [data-disable-recovery="${viewerId}"]`).click();
+  await owner.waitForFunction(id => {
+    const row = document.querySelector(`[data-rotate="${id}"]`)?.closest('.ys-web-account');
+    return row?.textContent?.includes('Recovery code disabled');
+  }, viewerId);
+  const disabledContext = await browser.newContext({ ignoreHTTPSErrors: true, extraHTTPHeaders: { 'x-real-ip': 'recovery-disabled-test' } });
+  const disabledPage = await disabledContext.newPage();
+  await disabledPage.goto(`${origin}/`, { waitUntil: 'domcontentloaded' });
+  await disabledPage.locator('#web-code').fill(viewerCode);
+  await disabledPage.locator('#web-device').fill('disabled-code-test');
+  await disabledPage.locator('#team-web-auth button[type="submit"]').click();
+  await disabledPage.waitForFunction(() => document.querySelector('#web-auth-error')?.textContent?.trim());
+  assert.equal(await disabledPage.locator('#web-new-password').count(), 0, 'Disabled recovery code must not open password reset.');
+  assert.ok(await sameOriginJson(disabledPage, '/web/session').then(r => !r.body.member), 'Recovery code must never grant a board session.');
+
+  const rateContext = await browser.newContext({ ignoreHTTPSErrors: true, extraHTTPHeaders: { 'x-real-ip': 'rate-limit-test' } });
+  const ratePage = await rateContext.newPage();
+  await ratePage.goto(`${origin}/`, { waitUntil: 'domcontentloaded' });
+  let finalStatus;
+  for (let attempt = 0; attempt < 21; attempt++) {
+    finalStatus = (await sameOriginJson(ratePage, '/web/login', 'POST', { code: `wrong-credential-${attempt}`, device: 'rate-limit-test' })).status;
+    if (finalStatus === 429) break;
+  }
+  assert.equal(finalStatus, 429, 'Repeated failed password attempts must be throttled by source IP.');
+
+  const ownerSecondContext = await browser.newContext({ ignoreHTTPSErrors: true });
+  const ownerSecond = await login(ownerSecondContext, ownerPassword, 'owner-second-device', ownerPassword);
+  assert.equal(ownerSecond.session.member.role, 'owner');
+  await owner.locator('#web-logout').click();
+  await owner.locator('#web-auth-mode').selectOption('recover');
+  await owner.locator('#web-code').fill(setupCode);
+  await owner.locator('#web-device').fill('owner-recovery-device');
+  await owner.locator('#team-web-auth button[type="submit"]').click();
+  const rotatedOwnerCode = (await owner.locator('#web-issued-code').inputValue()).trim();
+  assert.ok(rotatedOwnerCode.length >= 32 && rotatedOwnerCode !== issuedCode, 'Root-secret recovery must rotate the owner recovery code.');
+  await owner.locator('#web-new-password').fill('Fixture-owner-recovered-password');
+  await owner.locator('#web-confirm-password').fill('Fixture-owner-recovered-password');
+  await owner.locator('#web-set-password').click();
+  await owner.locator('#team-web-auth').waitFor({ state: 'detached' });
+  assert.equal((await sameOriginJson(ownerSecond.page, '/web/session')).body.member, null, 'Owner password recovery must revoke prior owner sessions.');
+  const replay = await sameOriginJson(owner, '/web/password', 'POST', { password: 'Fixture-replayed-password', confirm: 'Fixture-replayed-password' });
+  assert.equal(replay.status, 401, 'Password-reset challenge must be single-use.');
+  await owner.getByRole('button', { name: 'Team admin', exact: true }).click();
+  await viewerCard.locator('[data-revoke]').waitFor();
   owner.once('dialog', dialog => dialog.accept());
   await owner.locator(`.ys-web-account [data-revoke="${viewerId}"]`).click();
   await viewerCard.waitFor({ state: 'detached' });
@@ -414,12 +629,12 @@ try {
   const revokedLogin = await sameOriginJson(owner, '/web/login', 'POST', { code: viewerCode, device: 'revoked-code-check' });
   assert.notEqual(revokedLogin.status, 200, 'Revoked code must no longer log in.');
 
-  await fresh.page.getByRole('button', { name: 'Team' }).click();
-  await fresh.page.locator('#web-logout').click();
-  await fresh.page.locator('#team-web-auth').waitFor({ state: 'visible' });
-  const afterLogout = await sameOriginJson(fresh.page, '/web/session');
+  await recoveredAgain.page.getByRole('button', { name: 'Team', exact: true }).click();
+  await recoveredAgain.page.locator('#web-logout').click();
+  await recoveredAgain.page.locator('#team-web-auth').waitFor({ state: 'visible' });
+  const afterLogout = await sameOriginJson(recoveredAgain.page, '/web/session');
   assert.equal(afterLogout.body.member, null, 'Logout must remove the browser session.');
-  console.log('Browser smoke passed: owner setup, shared dispatcher sessions, board write/read, viewer denial, audit secrecy, code rotation/revocation, and logout.');
+  console.log('Browser smoke passed: invite-to-password setup, password login on second device, reusable recovery/reset/session revocation, duplicate-password rejection, disabled recovery, per-IP throttling, scoped team administration, common audit history, owner-only selective deletion, audit secrecy, and logout.');
 } finally {
   await browser?.close().catch(() => {});
   if (proxy?.listening) await new Promise(resolvePromise => proxy.close(resolvePromise));

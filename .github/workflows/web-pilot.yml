@@ -2,9 +2,9 @@ name: YardShift browser pilot
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, "codex/team-web-integrated"]
   push:
-    branches: ["codex/team-web-pilot", "codex/yardshift-web-ci", "codex/yardshift-web-ntfy", "codex/team-web-integrated", "codex/team-personal-rules"]
+    branches: ["codex/team-web-pilot", "codex/yardshift-web-ci", "codex/yardshift-web-ntfy", "codex/team-web-integrated", "codex/team-personal-rules", "codex/team-web-password", "codex/team-web-team-admin", "codex/team-web-release"]
   workflow_dispatch:
 
 permissions:

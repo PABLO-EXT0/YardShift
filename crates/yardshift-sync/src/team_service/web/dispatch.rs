@@ -178,7 +178,7 @@ async fn board(
     let workspace = store.as_ref().ok_or_else(ApiError::unauthorized)?;
     let (id, actor) = authenticate_web(workspace, &headers)?;
     browser_date(&date)?;
-    let data = preferences::data_for(workspace, &id);
+    let data = membership::board_data(workspace, &actor);
     let view = build_day_view(date.trim(), &data, can_undo(workspace, &actor));
     Ok(Json(json!({
         "date": view.date, "data": data, "rows": view.rows, "carryover_rows": view.carryover_rows,
@@ -304,7 +304,7 @@ async fn action(
         state.service.save(&workspace)?;
         *store = Some(workspace.clone());
     }
-    let data = preferences::data_for(&workspace, &id);
+    let data = membership::board_data(&workspace, &actor);
     let view = build_day_view(&key, &data, can_undo(&workspace, &actor));
     Ok(Json(json!({
         "data": data, "preferences_revision": workspace.web.users[&id].preferences_revision, "issues": view.issues, "carryover_rows": view.carryover_rows,
@@ -714,7 +714,7 @@ async fn read(
     same_origin(&state, &headers)?;
     let store = state.service.workspace.lock().await;
     let workspace = store.as_ref().ok_or_else(ApiError::unauthorized)?;
-    let (id, actor) = authenticate_web(workspace, &headers)?;
+    let (id, _) = authenticate_web(workspace, &headers)?;
     let effective_data = preferences::data_for(workspace, &id);
     let data = &effective_data;
     let rows = |date: &str, carry: bool| -> Result<Vec<AssignmentRow>, String> {
@@ -735,9 +735,7 @@ async fn read(
     };
     let value = match request {
         Read::PreviewInitialImport { json } => {
-            if actor.role != Role::Owner {
-                return Err(ApiError::forbidden().into());
-            }
+            owner_web(workspace, &headers)?;
             ensure_empty(data)?;
             let next = parse_initial(data, &json)?;
             json!({ "trucks": next.fleet.len(), "days": next.days.len(),
