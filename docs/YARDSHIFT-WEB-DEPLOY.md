@@ -7,7 +7,7 @@ This is a private pilot deployment guide. It does not publish the service, creat
 - Confirm the team wants the pilot and pick a hostname and TLS certificate through the normal server process. Do not put a real hostname, address, account code, or driver data in this repository.
 - Use a separate Linux service account / systemd unit and a dedicated data file for the pilot if the host already runs other YardShift services. Do not reuse a Spool, VPN, SSH, or other service's port, unit, data directory, or proxy block.
 - The team service must stay bound to `127.0.0.1:47932`; never expose that port directly. Put TLS termination in a dedicated reverse-proxy virtual host. Preserve HTTPS validation in production.
-- Treat each issued per-person access code as a secret. Deliver it directly to the intended person, and rotate or revoke it if it is lost. Do not paste it in chat, tickets, logs, or repo files.
+- Treat each issued per-person recovery code as a secret. Deliver it directly to the intended person, and rotate or disable it if it is lost. Do not paste it in chat, tickets, logs, or repo files.
 - Choose a private, persistent workspace store and restrict it to the service. Arrange encrypted, access-controlled backups before loading real assignment data.
 
 ## Install the CI artifact
@@ -26,6 +26,12 @@ YARDSHIFT_WEB_ORIGIN=https://YOUR-CHOSEN-HOSTNAME
 ```
 
 Keep the setup/recovery secret in systemd credentials (`LoadCredential`), not in that environment file or command line. The sample unit already loads `/etc/yardshift-team/setup` as a systemd credential. Protect the file, and do not echo it in shell history or service logs. Confirm exact service paths and the web origin before starting the service; the server rejects an origin that is not an HTTPS origin.
+
+## Team passwords and recovery codes
+
+Each new teammate receives a private high-entropy recovery code. The teammate enters it in the sign-in field, then sets and confirms a personal password of at least six characters. Passwords may use any character set but must be unique within the workspace. Passwords are stored as salted Argon2id hashes; the password-only account lookup uses a separate workspace-salted memory-hard index. The code never opens the board directly. It remains reusable only to open password setup/reset until the owner rotates or disables it. Completing password setup or reset revokes that member's older browser sessions; rotating or disabling their recovery code alone leaves active password sessions alone. Owner recovery with the system setup secret likewise requires setting a password before the board opens.
+
+The web service bounds password-hash concurrency and rate-limits sign-in and password setup by the source address forwarded by the trusted reverse proxy. The provided nginx example overwrites `X-Real-IP` with the proxy-observed address. Keep the service loopback-only and ensure no other untrusted proxy can reach it directly. Do not log request bodies, recovery codes, password values, or cookies.
 
 ## HTTPS reverse proxy
 

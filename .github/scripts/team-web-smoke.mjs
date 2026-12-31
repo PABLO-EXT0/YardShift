@@ -107,9 +107,12 @@ try {
   await owner.locator('#web-device').fill('owner-browser');
   await owner.locator('#team-web-auth button[type="submit"]').click();
   const issuedCode = (await owner.locator('#web-issued-code').inputValue()).trim();
-  assert.ok(issuedCode.length >= 32, 'Owner setup must issue a high-entropy persistent account code.');
-  assert.notEqual(issuedCode, setupCode, 'Owner login code must differ from the server setup secret.');
-  await owner.locator('#web-auth-continue').click();
+  assert.ok(issuedCode.length >= 32, 'Owner setup must issue a high-entropy reusable recovery code.');
+  assert.notEqual(issuedCode, setupCode, 'Owner recovery code must differ from the server setup secret.');
+  const ownerPassword = 'Fixture-owner-password-1';
+  await owner.locator('#web-new-password').fill(ownerPassword);
+  await owner.locator('#web-confirm-password').fill(ownerPassword);
+  await owner.locator('#web-set-password').click();
   await owner.locator('#team-web-auth').waitFor({ state: 'detached' });
   assert.equal(await owner.locator('#web-code').count(), 0, 'Setup code must be cleared from the auth form.');
 
@@ -127,6 +130,7 @@ try {
   const ownerSession = await sameOriginJson(owner, '/web/session');
   assert.equal(ownerSession.status, 200);
   assert.equal(ownerSession.body.member?.role, 'owner');
+  assert.ok(!JSON.stringify(ownerSession.body).includes(ownerPassword), 'Session JSON must never disclose password material.');
   const preferenceDate = new Date().toISOString().slice(0, 10);
   const preferenceBoard = page => sameOriginJson(page, `/web/board/${preferenceDate}`);
   const updateRules = async (page, patch) => {
@@ -169,19 +173,28 @@ try {
   assert.notEqual(dispatcherCode, viewerCode, 'Different people must receive different codes.');
   assert.ok(dispatcherId && viewerId, 'Admin must return member IDs for revoke/rotate actions.');
 
-  async function login(context, code, device) {
+  async function login(context, credential, device, suppliedPassword = null) {
+    await context.setExtraHTTPHeaders({ 'x-real-ip': `fixture-${device}` });
     const page = await context.newPage();
     await page.goto(`${origin}/`, { waitUntil: 'domcontentloaded' });
     await page.locator('#web-auth-mode').selectOption('login');
-    await page.locator('#web-code').fill(code);
+    await page.locator('#web-code').fill(credential);
     await page.locator('#web-device').fill(device);
     await page.locator('#team-web-auth button[type="submit"]').click();
+    let password = suppliedPassword;
+    if (await page.locator('#web-new-password').count()) {
+      assert.equal((await sameOriginJson(page, '/web/session')).body.member, null, 'Recovery code must not grant board access before a password is set.');
+      password ??= `Fixture-${device}-password`;
+      await page.locator('#web-new-password').fill(password);
+      await page.locator('#web-confirm-password').fill(password);
+      await page.locator('#web-set-password').click();
+    }
     await page.locator('#team-web-auth').waitFor({ state: 'detached' });
     const session = await sameOriginJson(page, '/web/session');
     assert.equal(session.status, 200);
-    assert.ok(session.body.member, 'Successful access-code login must set a browser session.');
+    assert.ok(session.body.member, 'Successful password or completed recovery setup must set a browser session.');
     assert.equal(await page.locator('#web-code').count(), 0, 'Login code must be cleared from the auth form.');
-    return { page, session: session.body };
+    return { page, session: session.body, password };
   }
 
   const dispatchContext = await browser.newContext({ ignoreHTTPSErrors: true });
@@ -190,7 +203,7 @@ try {
   assert.equal(dispatch.session.member.name, 'CI Manager');
 
   const secondDeviceContext = await browser.newContext({ ignoreHTTPSErrors: true });
-  const secondDevice = await login(secondDeviceContext, dispatcherCode, 'dispatcher-phone');
+  const secondDevice = await login(secondDeviceContext, dispatch.password, 'dispatcher-phone', dispatch.password);
   assert.equal(secondDevice.session.member.id, dispatch.session.member.id, "Same person's code must identify the same account on a second device.");
   assert.notEqual(secondDevice.session.member.device, dispatch.session.member.device, 'Each device session should record its own device label.');
 
@@ -377,7 +390,7 @@ try {
   const audit = await sameOriginJson(owner, '/web/audit');
   assert.equal(audit.status, 200);
   const auditText = JSON.stringify(audit.body);
-  for (const secret of [setupCode, issuedCode, dispatcherCode, viewerCode, fixtureTopic]) {
+  for (const secret of [setupCode, issuedCode, dispatcherCode, viewerCode, fixtureTopic, ownerPassword, dispatch.password, fresh.password, recoveredAgain.password]) {
     assert.ok(!auditText.includes(secret), 'Audit output must not leak setup/access codes.');
   }
   for (const context of [ownerContext, dispatchContext, secondDeviceContext, viewerContext]) {
@@ -400,13 +413,81 @@ try {
   const newCode = (await owner.locator('#web-account-code #web-issued-code').inputValue()).trim();
   assert.ok(newCode?.length >= 32 && newCode !== dispatcherCode, 'Rotation must issue a distinct high-entropy code.');
   const staleSession = await sameOriginJson(dispatch.page, '/web/session');
-  assert.equal(staleSession.body.member, null, 'Rotating a code must invalidate existing sessions.');
-  assert.equal((await sameOriginJson(secondDevice.page, '/web/session')).body.member, null, 'Rotation must sign the same account out on every device.');
+  assert.equal(staleSession.body.member?.id, dispatcherId, 'Rotating a recovery code must not sign out an active password session.');
+  assert.equal((await sameOriginJson(secondDevice.page, '/web/session')).body.member?.id, dispatcherId, 'Recovery-code rotation must preserve other device sessions.');
   const oldLogin = await sameOriginJson(owner, '/web/login', 'POST', { code: dispatcherCode, device: 'old-code-check' });
   assert.notEqual(oldLogin.status, 200, 'Rotated access code must no longer log in.');
   const freshContext = await browser.newContext({ ignoreHTTPSErrors: true });
-  const fresh = await login(freshContext, newCode, 'dispatcher-new-device');
+  const fresh = await login(freshContext, newCode, 'dispatcher-new-device', 'Fixture-dispatcher-recovered-password');
   assert.equal(fresh.session.member.id, dispatcherId);
+  assert.equal((await sameOriginJson(dispatch.page, '/web/session')).body.member, null, 'Password reset through the recovery code must revoke all old device sessions.');
+  assert.equal((await sameOriginJson(secondDevice.page, '/web/session')).body.member, null, 'Password reset must revoke sessions on every device.');
+  const secondRecoveryContext = await browser.newContext({ ignoreHTTPSErrors: true });
+  const recoveredAgain = await login(secondRecoveryContext, newCode, 'dispatcher-recovery-again', 'Fixture-dispatcher-recovered-again');
+  assert.equal(recoveredAgain.session.member.id, dispatcherId, 'Recovery code remains usable after a password reset.');
+  assert.equal((await sameOriginJson(fresh.page, '/web/session')).body.member, null, 'A subsequent recovery reset must revoke the earlier session.');
+  const oldPassword = await sameOriginJson(secondDevice.page, '/web/login', 'POST', { code: fresh.password, device: 'old-password-check' });
+  assert.equal(oldPassword.status, 401, 'Password replaced by recovery must no longer authenticate.');
+
+  const duplicateContext = await browser.newContext({ ignoreHTTPSErrors: true });
+  await duplicateContext.setExtraHTTPHeaders({ 'x-real-ip': 'duplicate-password-test' });
+  const duplicatePage = await duplicateContext.newPage();
+  await duplicatePage.goto(`${origin}/`, { waitUntil: 'domcontentloaded' });
+  await duplicatePage.locator('#web-code').fill(viewerCode);
+  await duplicatePage.locator('#web-device').fill('duplicate-password-test');
+  await duplicatePage.locator('#team-web-auth button[type="submit"]').click();
+  await duplicatePage.locator('#web-new-password').waitFor();
+  const duplicate = await sameOriginJson(duplicatePage, '/web/password', 'POST', { password: recoveredAgain.password, confirm: recoveredAgain.password });
+  assert.equal(duplicate.status, 409, 'Two team accounts must not share the same password.');
+  const viewerUniquePassword = 'Fixture-viewer-reset-password';
+  await duplicatePage.locator('#web-new-password').fill(viewerUniquePassword);
+  await duplicatePage.locator('#web-confirm-password').fill(viewerUniquePassword);
+  await duplicatePage.locator('#web-set-password').click();
+  await duplicatePage.locator('#team-web-auth').waitFor({ state: 'detached' });
+
+  owner.once('dialog', dialog => dialog.accept());
+  await owner.locator(`.ys-web-account [data-disable-recovery="${viewerId}"]`).click();
+  await owner.waitForFunction(id => {
+    const row = document.querySelector(`[data-disable-recovery="${id}"]`)?.closest('.ys-web-account');
+    return row?.textContent?.includes('Recovery code disabled');
+  }, viewerId);
+  const disabledContext = await browser.newContext({ ignoreHTTPSErrors: true, extraHTTPHeaders: { 'x-real-ip': 'recovery-disabled-test' } });
+  const disabledPage = await disabledContext.newPage();
+  await disabledPage.goto(`${origin}/`, { waitUntil: 'domcontentloaded' });
+  await disabledPage.locator('#web-code').fill(viewerCode);
+  await disabledPage.locator('#web-device').fill('disabled-code-test');
+  await disabledPage.locator('#team-web-auth button[type="submit"]').click();
+  await disabledPage.locator('#web-auth-error').waitFor();
+  assert.equal(await disabledPage.locator('#web-new-password').count(), 0, 'Disabled recovery code must not open password reset.');
+  assert.ok(await sameOriginJson(disabledPage, '/web/session').then(r => !r.body.member), 'Recovery code must never grant a board session.');
+
+  const rateContext = await browser.newContext({ ignoreHTTPSErrors: true, extraHTTPHeaders: { 'x-real-ip': 'rate-limit-test' } });
+  const ratePage = await rateContext.newPage();
+  await ratePage.goto(`${origin}/`, { waitUntil: 'domcontentloaded' });
+  let finalStatus;
+  for (let attempt = 0; attempt < 21; attempt++) {
+    finalStatus = (await sameOriginJson(ratePage, '/web/login', 'POST', { code: `wrong-credential-${attempt}`, device: 'rate-limit-test' })).status;
+    if (finalStatus === 429) break;
+  }
+  assert.equal(finalStatus, 429, 'Repeated failed password attempts must be throttled by source IP.');
+
+  const ownerSecondContext = await browser.newContext({ ignoreHTTPSErrors: true });
+  const ownerSecond = await login(ownerSecondContext, ownerPassword, 'owner-second-device', ownerPassword);
+  assert.equal(ownerSecond.session.member.role, 'owner');
+  await owner.locator('#web-logout').click();
+  await owner.locator('#web-auth-mode').selectOption('recover');
+  await owner.locator('#web-code').fill(setupCode);
+  await owner.locator('#web-device').fill('owner-recovery-device');
+  await owner.locator('#team-web-auth button[type="submit"]').click();
+  const rotatedOwnerCode = (await owner.locator('#web-issued-code').inputValue()).trim();
+  assert.ok(rotatedOwnerCode.length >= 32 && rotatedOwnerCode !== issuedCode, 'Root-secret recovery must rotate the owner recovery code.');
+  await owner.locator('#web-new-password').fill('Fixture-owner-recovered-password');
+  await owner.locator('#web-confirm-password').fill('Fixture-owner-recovered-password');
+  await owner.locator('#web-set-password').click();
+  await owner.locator('#team-web-auth').waitFor({ state: 'detached' });
+  assert.equal((await sameOriginJson(ownerSecond.page, '/web/session')).body.member, null, 'Owner password recovery must revoke prior owner sessions.');
+  const replay = await sameOriginJson(owner, '/web/password', 'POST', { password: 'Fixture-replayed-password', confirm: 'Fixture-replayed-password' });
+  assert.equal(replay.status, 401, 'Password-reset challenge must be single-use.');
   owner.once('dialog', dialog => dialog.accept());
   await owner.locator(`.ys-web-account [data-revoke="${viewerId}"]`).click();
   await viewerCard.waitFor({ state: 'detached' });
@@ -419,7 +500,7 @@ try {
   await fresh.page.locator('#team-web-auth').waitFor({ state: 'visible' });
   const afterLogout = await sameOriginJson(fresh.page, '/web/session');
   assert.equal(afterLogout.body.member, null, 'Logout must remove the browser session.');
-  console.log('Browser smoke passed: owner setup, shared dispatcher sessions, board write/read, viewer denial, audit secrecy, code rotation/revocation, and logout.');
+  console.log('Browser smoke passed: invite-to-password setup, password login on second device, reusable recovery/reset/session revocation, duplicate-password rejection, disabled recovery, per-IP throttling, audit secrecy, and logout.');
 } finally {
   await browser?.close().catch(() => {});
   if (proxy?.listening) await new Promise(resolvePromise => proxy.close(resolvePromise));

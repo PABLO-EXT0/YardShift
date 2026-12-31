@@ -1,6 +1,6 @@
 import { icon } from '../icons';
 import { escapeHtml, loadBoard, state } from '../state/store';
-import { webRequest, type WebChange, type WebMember, type WebSession } from '../team-web-api';
+import { webRequest, type WebAccountSummary, type WebChange, type WebMember, type WebPasswordPrompt, type WebSession } from '../team-web-api';
 import { closeOverlay, mountOverlay } from './modals';
 
 let session: WebSession | null = null;
@@ -12,7 +12,7 @@ const errText = (error: unknown) => error instanceof Error ? error.message : 'So
 const roleLabel = (member: WebMember) => member.role === 'viewer' ? 'Read-only' : member.role === 'owner' ? 'Owner' : 'Dispatcher';
 
 function codeBlock(code: string): string {
-  return `<label class="ys-web-field"><span>Access code (shown once)</span>
+  return `<label class="ys-web-field"><span>Recovery code (save privately)</span>
     <input class="input mono" id="web-issued-code" value="${escapeHtml(code)}" readonly></label>
     <button class="btn" type="button" id="web-copy-code">Copy code</button>`;
 }
@@ -94,15 +94,15 @@ function lock(ready: boolean, error = ''): void {
   gate.innerHTML = `<section class="card ys-web-auth-card">
     <div class="brand"><span class="brand-mark brand-mark--aurora">${icon('logo', 18)}</span><span class="brand-wordmark">YardShift</span></div>
     <h1>Team workspace</h1>
-    <p>Sign in with the private access code assigned to you.</p>
+    <p>Sign in with your password. Your long recovery code can also open password setup or reset.</p>
     <form id="web-auth-form" class="ys-web-form">
       <label class="ys-web-field"><span>Sign-in method</span><select id="web-auth-mode" class="input">
-        <option value="login">Team access code</option>
-        ${ready ? '<option value="recover">Recover owner access</option>' : '<option value="owner">Set up team workspace</option>'}
+        <option value="login">Password or recovery code</option>
+        ${ready ? '<option value="recover">Recover workspace access</option>' : '<option value="owner">Set up team workspace</option>'}
       </select></label>
-      <label class="ys-web-field" id="web-name-field" hidden><span>Owner name</span><input id="web-name" class="input" maxlength="80"></label>
+      <label class="ys-web-field" id="web-name-field" hidden><span>Your name</span><input id="web-name" class="input" maxlength="80"></label>
       <label class="ys-web-field" id="web-workspace-field" hidden><span>Workspace name</span><input id="web-workspace" class="input" maxlength="80"></label>
-      <label class="ys-web-field"><span id="web-code-label">Access code</span><input id="web-code" type="password" class="input" maxlength="256" autocapitalize="off" spellcheck="false" autocomplete="off" required></label>
+      <label class="ys-web-field"><span id="web-code-label">Password or recovery code</span><input id="web-code" type="password" class="input" maxlength="256" autocapitalize="off" spellcheck="false" autocomplete="current-password" required></label>
       <label class="ys-web-field"><span>Device label</span><input id="web-device" class="input" value="Browser" maxlength="80" required></label>
       <p class="field-hint" id="web-auth-error" role="status">${escapeHtml(error)}</p>
       <button class="btn btn-primary" type="submit">Continue</button>
@@ -118,7 +118,7 @@ function lock(ready: boolean, error = ''): void {
       label.hidden = mode.value !== 'owner';
       label.querySelector('input')!.required = !label.hidden;
     }
-    gate.querySelector('#web-code-label')!.textContent = mode.value === 'login' ? 'Access code' : 'Server setup code';
+    gate.querySelector('#web-code-label')!.textContent = mode.value === 'login' ? 'Password or recovery code' : 'Server setup code';
   };
   mode.addEventListener('change', displayMode);
   displayMode();
@@ -128,24 +128,45 @@ function lock(ready: boolean, error = ''): void {
     const notice = form.querySelector('#web-auth-error')!;
     const value = (id: string) => form.querySelector<HTMLInputElement>('#web-' + id)!.value;
     const path = mode.value === 'owner' ? 'enroll' : mode.value;
-    const payload = { code: value('code').trim(), device: value('device'), name: value('name'), workspace: value('workspace') };
+    const payload = { code: value('code'), device: value('device'), name: value('name'), workspace: value('workspace') };
     notice.textContent = '';
     button.disabled = true;
     try {
       if (path === 'login') {
-        showBoard(await webRequest<WebSession>(path, 'POST', payload));
+        const result = await webRequest<WebSession | WebPasswordPrompt>(path, 'POST', payload);
+        if ('needs_password' in result && result.needs_password) {
+          showPasswordPrompt(form, result);
+        } else showBoard(result);
       } else {
-        const result = await webRequest<{ status: WebSession; code: string }>(path, 'POST', payload);
-        form.innerHTML = `<p>Save this owner code somewhere private. Use it for normal sign-in on your devices.</p>
-          ${codeBlock(result.code)}
-          <button class="btn btn-primary" type="button" id="web-auth-continue">Open workspace</button>`;
-        bindCopy(form);
-        form.querySelector('#web-auth-continue')?.addEventListener('click', () => showBoard(result.status));
+        const result = await webRequest<WebPasswordPrompt>(path, 'POST', payload);
+        showPasswordPrompt(form, result);
       }
     } catch (e) {
       notice.textContent = errText(e);
       button.disabled = false;
     }
+  });
+}
+
+function showPasswordPrompt(form: HTMLFormElement, result: WebPasswordPrompt): void {
+  form.innerHTML = `<p>${result.code ? `Save this recovery code privately. It can be reused until the owner disables or rotates it.` : `Choose your personal password for ${escapeHtml(result.member_name)}.`}</p>
+    ${result.code ? codeBlock(result.code) : ''}
+    <label class="ys-web-field"><span>${result.code ? 'Create password' : 'New password'}</span><input id="web-new-password" type="password" class="input" minlength="6" maxlength="256" autocomplete="new-password" required></label>
+    <label class="ys-web-field"><span>Confirm password</span><input id="web-confirm-password" type="password" class="input" minlength="6" maxlength="256" autocomplete="new-password" required></label>
+    <p class="field-hint" id="web-password-error" role="status"></p>
+    <button class="btn btn-primary" type="button" id="web-set-password">Save password</button>`;
+  if (result.code) bindCopy(form);
+  form.querySelector('#web-set-password')?.addEventListener('click', async () => {
+    const password = form.querySelector<HTMLInputElement>('#web-new-password')!.value;
+    const confirm = form.querySelector<HTMLInputElement>('#web-confirm-password')!.value;
+    const button = form.querySelector<HTMLButtonElement>('#web-set-password')!;
+    const notice = form.querySelector('#web-password-error')!;
+    notice.textContent = '';
+    if (password !== confirm) { notice.textContent = 'Those passwords do not match.'; return; }
+    if ([...password].length < 6) { notice.textContent = 'Use at least 6 characters.'; return; }
+    button.disabled = true;
+    try { showBoard(await webRequest<WebSession>('password', 'POST', { password, confirm })); }
+    catch (error) { notice.textContent = errText(error); button.disabled = false; }
   });
 }
 
@@ -189,7 +210,7 @@ export function openBrowserTeam(): void {
     const code = root.querySelector('#web-account-code');
     const showCode = (result: { code: string; member: WebMember }) => {
       if (!code) return;
-      code.innerHTML = `<p>Share this code privately with ${escapeHtml(result.member.name)} only.</p>${codeBlock(result.code)}`;
+      code.innerHTML = `<p>Share this recovery code privately with ${escapeHtml(result.member.name)} only. They use it to create or reset their password.</p>${codeBlock(result.code)}`;
       bindCopy(code);
     };
     const refreshAdmin = async () => {
@@ -198,11 +219,12 @@ export function openBrowserTeam(): void {
         const el = root.querySelector('#web-audit-list');
         if (el) el.innerHTML = audit.map((entry) => `<li><b>${escapeHtml(entry.name)}</b> · ${escapeHtml(entry.device)} · ${escapeHtml(new Date(entry.timestamp).toLocaleString())}<br>${escapeHtml(entry.summary)}</li>`).join('');
         if (list) {
-          const members = await webRequest<WebMember[]>('admin');
-          list.innerHTML = '<h3>Team access</h3>' + members.map((member) => `
-            <div class="ys-web-account"><span><b>${escapeHtml(member.name)}</b> · ${roleLabel(member)}</span>
-              ${member.role === 'owner' ? '' : `<button class="btn btn-sm" type="button" data-rotate="${escapeHtml(member.id)}">Rotate code</button>
-                <button class="btn btn-sm" type="button" data-revoke="${escapeHtml(member.id)}">Revoke</button>`}
+          const members = await webRequest<WebAccountSummary[]>('admin');
+          list.innerHTML = '<h3>Team access</h3>' + members.map(({member, has_password, recovery_enabled}) => `
+            <div class="ys-web-account"><span><b>${escapeHtml(member.name)}</b> · ${roleLabel(member)} · ${has_password ? 'Password set' : 'Password setup pending'} · ${recovery_enabled ? 'Recovery code active' : 'Recovery code disabled'}</span>
+              <button class="btn btn-sm" type="button" data-rotate="${escapeHtml(member.id)}">${recovery_enabled ? 'Rotate recovery code' : 'Issue recovery code'}</button>
+              ${recovery_enabled ? `<button class="btn btn-sm" type="button" data-disable-recovery="${escapeHtml(member.id)}">Disable recovery</button>` : ''}
+              ${member.role === 'owner' ? '' : `<button class="btn btn-sm" type="button" data-revoke="${escapeHtml(member.id)}">Revoke</button>`}
             </div>`).join('');
         }
       } catch (e) { report(e); }
@@ -229,16 +251,18 @@ export function openBrowserTeam(): void {
       finally { button.disabled = false; }
     });
     list?.addEventListener('click', async (event) => {
-      const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-rotate],[data-revoke]');
-      const id = button?.dataset.rotate ?? button?.dataset.revoke;
+      const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-rotate],[data-revoke],[data-disable-recovery]');
+      const id = button?.dataset.rotate ?? button?.dataset.revoke ?? button?.dataset.disableRecovery;
       if (!button || !id) return;
       const rotate = Boolean(button.dataset.rotate);
-      if (!window.confirm(rotate ? 'Replace this access code and sign this teammate out on all devices?' : 'Remove this teammate’s access on all devices?')) return;
+      const disableRecovery = Boolean(button.dataset.disableRecovery);
+      if (!window.confirm(rotate ? 'Replace this recovery code? Existing password sessions stay signed in.' : disableRecovery ? 'Disable this recovery code? The account password remains active.' : 'Remove this teammate’s access on all devices?')) return;
       button.disabled = true;
       message.textContent = '';
       if (code) code.replaceChildren();
       try {
         if (rotate) showCode(await webRequest('admin/' + encodeURIComponent(id) + '/rotate', 'POST'));
+        else if (disableRecovery) await webRequest('admin/' + encodeURIComponent(id) + '/recovery', 'DELETE');
         else {
           await webRequest('admin/' + encodeURIComponent(id), 'DELETE');
           if (code) code.innerHTML = '';

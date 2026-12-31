@@ -23,6 +23,16 @@ export interface WebChange {
   device: string;
   summary: string;
 }
+export interface WebAccountSummary {
+  member: WebMember;
+  has_password: boolean;
+  recovery_enabled: boolean;
+}
+export interface WebPasswordPrompt {
+  needs_password: true;
+  member_name: string;
+  code: string | null;
+}
 
 export class WebRequestError extends Error {
   constructor(public readonly status: number, message: string) { super(message); }
@@ -49,13 +59,13 @@ export async function webRequest<T>(path: string, method = 'GET', body?: object)
       ? extra.message
       : ({
         400: 'Check the information you entered.',
-        401: 'This access code or session is no longer valid.',
+      401: 'That password or recovery code is not valid.',
         403: 'Your account does not have permission for this action.',
         409: 'That request conflicts with existing workspace data.',
         422: 'Check the information you entered.',
-        429: 'Too many attempts. Wait a minute and try again.',
+      429: 'Too many attempts. Wait a while, then try again.',
       } as Record<number, string>)[response.status] || 'YardShift could not complete this request.';
-    if (response.status === 401 && !['login','enroll','recover'].includes(path)) {
+    if (response.status === 401 && !['login','enroll','recover','password'].includes(path)) {
       window.dispatchEvent(new Event('ys:web-session-ended'));
     }
     throw new WebRequestError(response.status, message);
