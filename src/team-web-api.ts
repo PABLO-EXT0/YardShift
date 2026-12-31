@@ -17,6 +17,7 @@ export interface WebSession {
   member: WebMember | null;
 }
 export interface WebChange {
+  id: string;
   revision: number;
   timestamp: string;
   name: string;
