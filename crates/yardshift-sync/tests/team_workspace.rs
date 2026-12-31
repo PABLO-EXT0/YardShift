@@ -279,7 +279,6 @@ async fn two_device_shift_handoff_safe_viewer_stale_draft_and_restart() {
     stop_server(restarted).await;
 }
 
-
 #[tokio::test]
 async fn legacy_audit_entries_receive_persisted_stable_ids_on_open() {
     let scratch = Scratch::new();
@@ -316,8 +315,15 @@ async fn legacy_audit_entries_receive_persisted_stable_ids_on_open() {
         .iter()
         .map(|entry| entry["id"].as_str().expect("audit entry ID").to_owned())
         .collect();
-    assert_eq!(ids.len(), entries.len(), "migrated audit IDs must be unique");
-    assert!(ids.iter().all(|id| id.len() == 24), "IDs must be stable opaque tokens");
+    assert_eq!(
+        ids.len(),
+        entries.len(),
+        "migrated audit IDs must be unique"
+    );
+    assert!(
+        ids.iter().all(|id| id.len() == 24),
+        "IDs must be stable opaque tokens"
+    );
 
     let _reopened = TeamService::open(path.clone(), None).expect("reopen migrated workspace");
     let persisted_again: serde_json::Value =
