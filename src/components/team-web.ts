@@ -235,7 +235,11 @@ export function openBrowserTeam(): void {
         await refreshAdmin();
         message.textContent = `Deleted ${ids.length} selected activity entr${ids.length === 1 ? 'y' : 'ies'}.`;
       } catch (e) { report(e); }
-      finally { button.disabled = false; }
+      finally {
+        const selectedCount = root.querySelectorAll('#web-audit-list input[data-audit-id]:checked').length;
+        button.disabled = selectedCount === 0;
+        button.textContent = `Delete selected activity (${selectedCount})`;
+      }
     });
     root.querySelector<HTMLFormElement>('#web-add-account')?.addEventListener('submit', async (event) => {
       event.preventDefault();
