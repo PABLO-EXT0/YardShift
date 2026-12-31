@@ -660,7 +660,7 @@ async fn clear_web_audit(
     same_origin(&state, &headers)?;
     let mut store = state.service.workspace.lock().await;
     let mut next = store.as_ref().ok_or_else(ApiError::unauthorized)?.clone();
-    let actor = owner_web(&next, &headers)?;
+    owner_web(&next, &headers)?;
     next.audit.clear();
     state.service.save(&next)?;
     *store = Some(next);
