@@ -364,7 +364,7 @@ try {
   const viewerContext = await browser.newContext({ ignoreHTTPSErrors: true });
   const viewer = await login(viewerContext, viewerCode, 'viewer-tablet');
   assert.equal(viewer.session.member.role, 'viewer');
-  const viewerDeniedAuditDelete = await sameOriginJson(viewer.page, '/web/audit', 'DELETE', { ids: [auditBeforeClear.body[0].id] });
+  const viewerDeniedAuditDelete = await sameOriginJson(viewer.page, '/web/audit', 'DELETE', { ids: [audit.body[0].id] });
   assert.equal(viewerDeniedAuditDelete.status, 403, 'Viewers must not delete selected workspace audit history.');
   const viewerBoard = await sameOriginJson(viewer.page, `/web/board/${date}`);
   assert.equal(viewerBoard.status, 200, 'Viewer should be able to read the board.');
