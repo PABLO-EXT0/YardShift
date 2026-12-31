@@ -577,6 +577,9 @@ mod tests {
                     notifications: alerts.clone(),
                     preferences: None,
                     preferences_revision: 0,
+                    password_hash: None,
+                    password_lookup: None,
+                    recovery_enabled: true,
                 },
             );
         }
