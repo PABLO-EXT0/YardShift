@@ -437,6 +437,8 @@ try {
   await duplicatePage.locator('#web-device').fill('duplicate-password-test');
   await duplicatePage.locator('#team-web-auth button[type="submit"]').click();
   await duplicatePage.locator('#web-new-password').waitFor();
+  const weak = await sameOriginJson(duplicatePage, '/web/password', 'POST', { password: '123456', confirm: '123456' });
+  assert.equal(weak.status, 422, 'Obvious common passwords must be rejected without a composition rule.');
   const duplicate = await sameOriginJson(duplicatePage, '/web/password', 'POST', { password: recoveredAgain.password, confirm: recoveredAgain.password });
   assert.equal(duplicate.status, 409, 'Two team accounts must not share the same password.');
   const viewerUniquePassword = 'Fixture-viewer-reset-password';

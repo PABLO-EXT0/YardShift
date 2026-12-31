@@ -134,9 +134,8 @@ function lock(ready: boolean, error = ''): void {
     try {
       if (path === 'login') {
         const result = await webRequest<WebSession | WebPasswordPrompt>(path, 'POST', payload);
-        if ('needs_password' in result && result.needs_password) {
-          showPasswordPrompt(form, result);
-        } else showBoard(result);
+        if ('ready' in result) showBoard(result);
+        else showPasswordPrompt(form, result);
       } else {
         const result = await webRequest<WebPasswordPrompt>(path, 'POST', payload);
         showPasswordPrompt(form, result);
@@ -164,9 +163,19 @@ function showPasswordPrompt(form: HTMLFormElement, result: WebPasswordPrompt): v
     notice.textContent = '';
     if (password !== confirm) { notice.textContent = 'Those passwords do not match.'; return; }
     if ([...password].length < 6) { notice.textContent = 'Use at least 6 characters.'; return; }
+    const simple = ['000000', '123456', '111111', 'password', 'qwerty', '12345678'];
+    if (simple.includes(password.toLowerCase()) || ([...password].length >= 6 && [...password].every(character => character === password[0]))) {
+      notice.textContent = 'Choose a less predictable password.';
+      return;
+    }
     button.disabled = true;
     try { showBoard(await webRequest<WebSession>('password', 'POST', { password, confirm })); }
-    catch (error) { notice.textContent = errText(error); button.disabled = false; }
+    catch (error) {
+      notice.textContent = (error as { status?: number })?.status === 409
+        ? 'Pick a password no one else in this workspace uses.'
+        : errText(error);
+      button.disabled = false;
+    }
   });
 }
 

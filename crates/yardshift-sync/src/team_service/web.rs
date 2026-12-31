@@ -45,6 +45,8 @@ const PASSWORD_MIN: usize = 6;
 const PASSWORD_MAX: usize = 256;
 const AUTH_WINDOW_SECS: u64 = 15 * 60;
 const AUTH_ATTEMPTS_PER_IP: u8 = 8;
+const AUTH_ATTEMPTS_GLOBAL: u8 = 32;
+const RECOVERY_ATTEMPTS_GLOBAL: u8 = 24;
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Accounts {
     users: BTreeMap<String, Account>,
@@ -109,9 +111,11 @@ struct WebState {
 }
 
 struct Throttle {
-    start: std::time::Instant,
-    requests: usize,
     auth: BTreeMap<String, (std::time::Instant, u8)>,
+    auth_global_start: std::time::Instant,
+    auth_global_requests: u8,
+    recovery_global_start: std::time::Instant,
+    recovery_global_requests: u8,
 }
 
 pub fn router(service: TeamService, dist: PathBuf, origin: String) -> io::Result<Router> {
@@ -136,9 +140,11 @@ pub fn router(service: TeamService, dist: PathBuf, origin: String) -> io::Result
         dist: Arc::new(dist),
         origin: Arc::new(origin),
         throttle: Arc::new(Mutex::new(Throttle {
-            start: std::time::Instant::now(),
-            requests: 0,
             auth: BTreeMap::new(),
+            auth_global_start: std::time::Instant::now(),
+            auth_global_requests: 0,
+            recovery_global_start: std::time::Instant::now(),
+            recovery_global_requests: 0,
         })),
     };
     Ok(Router::new()
@@ -343,35 +349,51 @@ fn add_session(workspace: &mut Workspace, member_id: &str, device: String) -> St
     secret
 }
 
-async fn limit(state: &WebState) -> Result<(), ApiError> {
+fn source_ip(headers: &HeaderMap) -> String {
+    headers.get("x-real-ip").and_then(|v| v.to_str().ok())
+        .filter(|value| !value.is_empty() && value.len() <= 64 && value.bytes().all(|b| b.is_ascii_graphic()))
+        .unwrap_or("unknown").to_owned()
+}
+
+async fn limit_bucket(
+    state: &WebState,
+    headers: &HeaderMap,
+    bucket_name: &str,
+    global_recovery: bool,
+) -> Result<(), ApiError> {
+    let ip_key = format!("{bucket_name}:{}", source_ip(headers));
     let mut throttle = state.throttle.lock().await;
-    if throttle.start.elapsed().as_secs() >= 60 {
-        throttle.start = std::time::Instant::now();
-        throttle.requests = 0;
+    let now = std::time::Instant::now();
+    let (global_start, global_requests, global_cap) = if global_recovery {
+        (&mut throttle.recovery_global_start, &mut throttle.recovery_global_requests, RECOVERY_ATTEMPTS_GLOBAL)
+    } else {
+        (&mut throttle.auth_global_start, &mut throttle.auth_global_requests, AUTH_ATTEMPTS_GLOBAL)
+    };
+    if now.duration_since(*global_start).as_secs() >= AUTH_WINDOW_SECS {
+        *global_start = now;
+        *global_requests = 0;
     }
-    if throttle.requests >= 40 {
+    throttle.auth.retain(|_, (start, _)| now.duration_since(*start).as_secs() < AUTH_WINDOW_SECS);
+    if *global_requests >= global_cap { return Err(ApiError(StatusCode::TOO_MANY_REQUESTS)); }
+    if throttle.auth.get(&ip_key).is_some_and(|(_, attempts)| *attempts >= AUTH_ATTEMPTS_PER_IP) {
         return Err(ApiError(StatusCode::TOO_MANY_REQUESTS));
     }
-    throttle.requests += 1;
+    if throttle.auth.len() >= 1024 && !throttle.auth.contains_key(&ip_key) {
+        // Bound memory use without accidentally blocking an already tracked source.
+        return Err(ApiError(StatusCode::TOO_MANY_REQUESTS));
+    }
+    *global_requests += 1;
+    let entry = throttle.auth.entry(ip_key).or_insert((now, 0));
+    entry.1 += 1;
     Ok(())
 }
 
 async fn limit_auth(state: &WebState, headers: &HeaderMap) -> Result<(), ApiError> {
-    limit(state).await?;
-    let ip = headers.get("x-real-ip").and_then(|v| v.to_str().ok())
-        .filter(|value| !value.is_empty() && value.len() <= 64 && value.bytes().all(|b| b.is_ascii_graphic()))
-        .unwrap_or("unknown").to_owned();
-    let mut throttle = state.throttle.lock().await;
-    let now = std::time::Instant::now();
-    throttle.auth.retain(|_, (start, _)| now.duration_since(*start).as_secs() < AUTH_WINDOW_SECS);
-    if throttle.auth.len() >= 1024 && !throttle.auth.contains_key(&ip) {
-        // Do not let an attacker grow the limiter map without bound.
-        return Err(ApiError(StatusCode::TOO_MANY_REQUESTS));
-    }
-    let entry = throttle.auth.entry(ip).or_insert((now, 0));
-    if entry.1 >= AUTH_ATTEMPTS_PER_IP { return Err(ApiError(StatusCode::TOO_MANY_REQUESTS)); }
-    entry.1 += 1;
-    Ok(())
+    limit_bucket(state, headers, "password", false).await
+}
+
+async fn limit_recovery(state: &WebState, headers: &HeaderMap) -> Result<(), ApiError> {
+    limit_bucket(state, headers, "recovery", true).await
 }
 
 async fn password_hash(state: &WebState, password: String, salt: Vec<u8>) -> Result<String, ApiError> {
@@ -435,7 +457,6 @@ async fn login(
     Json(request): Json<Login>,
 ) -> Result<Response, ApiError> {
     same_origin(&state, &headers)?;
-    limit_auth(&state, &headers).await?;
     if request.code.len() > PASSWORD_MAX {
         return Err(ApiError::unauthorized());
     }
@@ -451,11 +472,14 @@ async fn login(
         })
     };
     if let Some(id) = recovery_id {
+        limit_recovery(&state, &headers).await?;
         let mut store = state.service.workspace.lock().await;
         let mut next = store.as_ref().ok_or_else(ApiError::unauthorized)?.clone();
         let challenge = issue_challenge(&mut next, &id, device);
         return prompt_response(&state, &mut store, next, &id, challenge, None);
     }
+
+    limit_auth(&state, &headers).await?;
 
     // Username-free lookup uses a workspace-keyed, memory-hard deterministic index;
     // the actual credential is stored only as a salted per-account Argon2id hash.
@@ -487,15 +511,23 @@ async fn login(
 #[derive(Deserialize)]
 struct SetPassword { password: String, confirm: String }
 
+fn weak_password(password: &str) -> bool {
+    let normalized = password.to_ascii_lowercase();
+    matches!(normalized.as_str(), "000000" | "123456" | "111111" | "password" | "qwerty" | "12345678")
+        || password.chars().count() >= PASSWORD_MIN
+            && password.chars().all(|character| character == password.chars().next().unwrap_or('\0'))
+}
+
 async fn set_password(
     State(state): State<WebState>, headers: HeaderMap, Json(request): Json<SetPassword>,
 ) -> Result<Response, ApiError> {
     same_origin(&state, &headers)?;
-    limit_auth(&state, &headers).await?;
+    let challenge = challenge_key(&headers)?;
+    limit_recovery(&state, &headers).await?;
     if request.password.chars().count() < PASSWORD_MIN || request.password.chars().count() > PASSWORD_MAX
         || request.password != request.confirm
     { return Err(ApiError::bad()); }
-    let challenge = challenge_key(&headers)?;
+    if weak_password(&request.password) { return Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY)); }
     let (id, device, index_salt) = {
         let store = state.service.workspace.lock().await;
         let workspace = store.as_ref().ok_or_else(ApiError::unauthorized)?;
@@ -558,7 +590,7 @@ async fn enroll(
     Json(request): Json<Enroll>,
 ) -> Result<Response, ApiError> {
     same_origin(&state, &headers)?;
-    limit(&state).await?;
+    limit_recovery(&state, &headers).await?;
     verify_setup(&state, &request.code)?;
     let device = label(&request.device)?;
     let mut store = state.service.workspace.lock().await;
@@ -627,7 +659,7 @@ async fn recover(
     Json(request): Json<Login>,
 ) -> Result<Response, ApiError> {
     same_origin(&state, &headers)?;
-    limit(&state).await?;
+    limit_recovery(&state, &headers).await?;
     verify_setup(&state, &request.code)?;
     let device = label(&request.device)?;
     let mut store = state.service.workspace.lock().await;

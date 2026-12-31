@@ -43,6 +43,12 @@ jobs:
           VITE_YARDSHIFT_TEAM_WEB: "1"
       - name: Resolve Rust lockfile in GitHub CI
         run: cargo check -p yardshift-sync --lib
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: yardshift-ci-cargo-lock
+          path: Cargo.lock
+          if-no-files-found: error
+          retention-days: 7
       - name: Test Rust workspace and team service
         run: |
           cargo fmt --all --check
@@ -74,11 +80,5 @@ jobs:
           path: |
             yardshift-web-pilot-linux-amd64.tar.gz
             yardshift-web-pilot-linux-amd64.tar.gz.sha256
-          if-no-files-found: error
-          retention-days: 7
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: yardshift-ci-cargo-lock
-          path: Cargo.lock
           if-no-files-found: error
           retention-days: 7
