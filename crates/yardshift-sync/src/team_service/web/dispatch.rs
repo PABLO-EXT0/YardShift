@@ -8,8 +8,8 @@ use yardshift_core::board::{
 use yardshift_core::{
     can_reuse_pair, check_truck_eligibility, format_copy_trucks, free_spares,
     import_legacy_v05_json, parse_issue_report_detailed, parse_sheet,
-    plan_assignments_with_context, spare_choices, AssignmentRow, DispatchSettings, Truck,
-    TruckStatus,
+    plan_assignments_with_context, spare_choices, AssignmentRow, DispatchSettings, IssueSeverity,
+    Truck, TruckStatus,
 };
 
 pub(super) fn routes() -> Router<WebState> {
@@ -142,6 +142,8 @@ enum Action {
         #[serde(default)]
         fill_empty_only: bool,
     },
+    /// Give a truck to every unlocked row that is missing one or has a wrong one.
+    FixProblems,
     ParseAndApplySheet {
         text: String,
         mode: String,
@@ -334,6 +336,7 @@ fn apply(
                 | Action::SwapOrReplace { .. }
                 | Action::AutoAssign { .. }
                 | Action::ParseAndApplySheet { .. }
+                | Action::FixProblems
         )
     {
         return Err("That assignment date is outside the workspace retention period.".into());
@@ -537,6 +540,69 @@ fn apply(
             data.days.entry(key.to_owned()).or_default().rows = rows;
             row_changed = true;
             "Auto-assign complete".into()
+        }
+        Action::FixProblems => {
+            let before = data
+                .days
+                .get(key)
+                .map(|d| d.rows.clone())
+                .unwrap_or_default();
+            let view = build_day_view(key, data, false);
+            let wrong: Vec<usize> = (0..before.len())
+                .filter(|&i| {
+                    !before[i].locked
+                        && (before[i].truck.trim().is_empty()
+                            || view.issues.get(i).is_some_and(|list| {
+                                list.iter().any(|x| x.severity == IssueSeverity::Error)
+                            }))
+                })
+                .collect();
+            if wrong.is_empty() {
+                return Err("No driver needs a truck.".into());
+            }
+            let day = data.days.entry(key.to_owned()).or_default();
+            for &i in &wrong {
+                day.rows[i].truck.clear();
+                day.rows[i].exception_stamp.clear();
+            }
+            apply(
+                data,
+                key,
+                date,
+                rev,
+                Action::AutoAssign {
+                    fill_empty_only: true,
+                },
+            )?;
+            // Nothing better was found: leave the driver with the truck they had.
+            for &i in &wrong {
+                let old = before[i].truck.trim().to_uppercase();
+                let usable = data
+                    .fleet
+                    .get(&old)
+                    .is_some_and(|t| t.status == TruckStatus::Active)
+                    && !is_reserved_carryover_truck(data, key, &old);
+                let rows = &mut data.days.entry(key.to_owned()).or_default().rows;
+                let taken = rows
+                    .iter()
+                    .any(|r| r.truck.trim().eq_ignore_ascii_case(&old));
+                if rows[i].truck.trim().is_empty() && usable && !taken {
+                    rows[i].truck = old;
+                }
+            }
+            let rows = &data.days[key].rows;
+            let changed = wrong
+                .iter()
+                .filter(|&&i| rows[i].truck != before[i].truck)
+                .count();
+            if changed == 0 {
+                return Err("No spare truck fits. Swap with another driver.".into());
+            }
+            row_changed = true;
+            format!(
+                "Chose trucks for {changed} driver{}",
+                if changed == 1 { "" } else { "s" }
+            )
         }
         Action::ParseAndApplySheet { text, mode } => {
             let rows = data

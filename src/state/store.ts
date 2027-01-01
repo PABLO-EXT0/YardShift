@@ -651,12 +651,10 @@ export function showToast(
     actionLabel: options?.actionLabel,
     onAction: options?.onAction,
   });
-  if (state.toasts.length > 4) {
-    state.toasts.shift();
-  }
+  if (state.toasts.length > 1) state.toasts.splice(0, state.toasts.length - 1);
   emitToasts();
 
-  const duration = options?.durationMs ?? (options?.actionLabel ? 5200 : 3000);
+  const duration = options?.durationMs ?? (options?.actionLabel ? 8000 : 3000);
   if (typeof window !== 'undefined') {
     window.setTimeout(() => {
       dismissToast(id);
@@ -926,7 +924,7 @@ export async function doUpdateRow(
   const res = await runAction(() => updateAssignmentRow(input), 'Saving...');
   if (!res) return false;
   applyMutation(res, state.date, [rowIndex]);
-  showToast(confirmException ? 'Exception confirmed' : res.message || 'Row updated', 'default');
+  if (!confirmException) showToast('Saved', 'default');
   return true;
 }
 
@@ -1028,7 +1026,7 @@ export async function doUndo(): Promise<boolean> {
   const res = await runAction(() => undo(state.date), 'Undoing...');
   if (!res) return false;
   applyMutation(res, state.date);
-  showToast(res.message || 'Change undone', 'default');
+  showToast(res.message || 'Undone', 'default');
   return true;
 }
 
@@ -1082,7 +1080,7 @@ export async function doReorderRow(fromIndex: number, toIndex: number): Promise<
   if (!res) return false;
   if (state.selectedRowIndex === fromIndex) state.selectedRowIndex = toIndex;
   applyMutation(res, state.date);
-  showToast(`Moved row #${fromIndex + 1} → #${toIndex + 1}`, 'default', {
+  showToast(`Moved to place ${toIndex + 1}`, 'default', {
     actionLabel: !isTeamWeb() || res.can_undo ? 'Undo' : undefined,
     onAction: () => {
       void doUndo();
@@ -1186,7 +1184,7 @@ export async function doUpdateSettings(
     return true;
   }
   applyMutation(res, state.date);
-  showToast('Dispatch rules saved', 'accent');
+  showToast('Saved', 'accent');
   return true;
 }
 
@@ -1346,4 +1344,11 @@ export async function doInstallUpdate(): Promise<void> {
     state.updateBusy = false;
     notify();
   }
+}
+
+export async function runFix(fn: () => Promise<MutationResult>): Promise<void> {
+  const res = await runAction(fn, 'Saving...');
+  if (!res) return;
+  applyMutation(res, state.date);
+  showToast(res.message, 'accent', { actionLabel: res.can_undo ? 'Undo' : undefined, onAction: () => void doUndo() });
 }

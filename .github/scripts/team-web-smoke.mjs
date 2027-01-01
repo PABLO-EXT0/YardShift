@@ -149,7 +149,7 @@ try {
   assert.equal(ownerDefaults.status, 200);
   assert.equal(ownerDefaults.body.data.revision, initialOwner.body.data.revision);
   assert.equal(ownerDefaults.body.preferences_revision, 1);
-  await owner.getByRole('button', { name: 'Team admin', exact: true }).click();
+  await owner.locator('#tb-qr-sync').click();
   await owner.locator('#web-add-account input[name="name"]').fill('CI Manager');
   await owner.locator('#web-add-account select[name="role"]').selectOption('dispatcher');
   await owner.locator('#web-add-account button[type="submit"]').click();
@@ -266,7 +266,7 @@ try {
   assert.equal(defaultNotifications.body.preferences.topic, '');
   const fixtureTopic = 'ci-fixture-topic-' + randomBytes(8).toString('hex');
   await dispatch.page.locator('[data-nav-view="rules"]').click();
-  await dispatch.page.getByRole('tab', { name: 'Phone Alerts (ntfy)' }).click();
+  await dispatch.page.getByRole('tab', { name: 'Phone alerts' }).click();
   const phoneForm = dispatch.page.locator('#web-ntfy-form');
   await phoneForm.locator('[name="topic"]').fill(fixtureTopic);
   await phoneForm.locator('[name="lead_minutes"]').fill('30');
@@ -341,28 +341,21 @@ try {
   await secondDevice.page.locator('[data-nav-view="board"]').click();
   await secondDevice.page.locator('#board-list').getByText('Fictional CI Driver', { exact: true }).waitFor({ state: 'visible' });
   await secondDevice.page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
-  await secondDevice.page.locator('#btn-copy-spares').click();
+  await secondDevice.page.locator('[data-act="copysp"]').click();
   await secondDevice.page.waitForFunction(async expected => (await navigator.clipboard.readText()) === expected, expectedSpares);
 
-  await secondDevice.page.locator('#btn-add-row').click();
-  const driverInput = secondDevice.page.locator('#row-composer-form input[name="name"]');
-  await driverInput.fill('fictional ci');
-  const driverSuggestion = secondDevice.page.getByRole('option', { name: 'Fictional CI Driver' });
-  await driverSuggestion.waitFor({ state: 'visible' });
-  await driverInput.press('ArrowDown');
-  await driverInput.press('Enter');
-  assert.equal(await driverInput.inputValue(), 'Fictional CI Driver', 'A different device must suggest and keyboard-select a driver saved to the shared board.');
-  await secondDevice.page.locator('#row-composer-form [data-close-modal]').click();
+  const suggestions = () => secondDevice.page.locator('datalist#names option').evaluateAll(nodes => nodes.map(node => node.value));
+  await secondDevice.page.locator('[data-act="add"]').click();
+  assert.ok((await suggestions()).includes('Fictional CI Driver'), 'A different device must suggest a driver saved to the shared board.');
+  await secondDevice.page.locator('.modal [data-close-modal]').first().click();
   assert.ok(shared.body.data.driver_names.includes('Fictional CI Driver'), 'Saved drivers are recorded separately from assignment history.');
   await secondDevice.page.locator('#tb-tomorrow').click();
-  await secondDevice.page.waitForFunction(() => document.querySelector('#tb-tomorrow')?.classList.contains('btn-primary'));
-  await secondDevice.page.locator('#board-list').getByText('No rows on this day yet').waitFor({ state: 'visible' });
-  await secondDevice.page.locator('#btn-add-row').click();
-  await driverInput.fill('fixture al');
-  await secondDevice.page.getByRole('option', { name: 'Fixture Alex', exact: true }).waitFor({ state: 'visible' });
-  await secondDevice.page.getByRole('option', { name: 'Fixture Alexis', exact: true }).click();
-  assert.equal(await driverInput.inputValue(), 'Fixture Alexis', 'A blank future board offers both historically saved drivers and supports pointer selection.');
-  await secondDevice.page.locator('#row-composer-form [data-close-modal]').click();
+  await secondDevice.page.waitForFunction(() => document.querySelector('#tb-tomorrow')?.getAttribute('aria-pressed') === 'true');
+  await secondDevice.page.locator('#board-list').getByText('No drivers on this day yet').waitFor({ state: 'visible' });
+  await secondDevice.page.locator('[data-act="add"]').click();
+  const known = await suggestions();
+  assert.ok(known.includes('Fixture Alex') && known.includes('Fixture Alexis'), 'A blank future day still offers historically saved drivers.');
+  await secondDevice.page.locator('.modal [data-close-modal]').first().click();
   await secondDevice.page.locator('#tb-today').click();
 
   const dispatcherUndoState = await sameOriginJson(dispatch.page, `/web/board/${date}`);
@@ -403,6 +396,36 @@ try {
     date, revision: viewerBoard.body.data.revision, kind: 'add_assignment_row', row: { name: 'Should Not Persist', truck: '' },
   });
   assert.equal(denied.status, 403, 'Viewer must not mutate the board.');
+  await viewer.page.locator('#board-list').getByText('Fictional Owner Driver', { exact: true }).waitFor();
+  assert.equal(await viewer.page.locator('[data-act="add"], [data-act="paste"], [data-act="undo"], [data-act^="edit:"], [data-act="fix"]:visible').count(), 0, 'Read-only accounts get no board editing controls.');
+  assert.equal(await viewer.page.locator('button.truck:not([disabled])').count(), 0, 'Read-only accounts cannot open the truck chooser.');
+  await viewer.page.locator('[data-nav-view="fleet"]').click();
+  await viewer.page.locator('.fleet .row').first().waitFor();
+  assert.equal(await viewer.page.locator('[data-act="add"], [data-act="trucks"], [data-act="issues"], [data-act^="edit:"]').count(), 0, 'Read-only accounts get no fleet editing controls.');
+  await viewer.page.locator('[data-nav-view="rules"]').click();
+  await viewer.page.getByRole('tab', { name: 'Driver rules' }).click();
+  assert.equal(await viewer.page.locator('[data-act^="rule:"]').count(), 0, 'Read-only accounts cannot change driver rules.');
+  await viewer.page.getByRole('tab', { name: 'Workspace' }).click();
+  assert.equal(await viewer.page.locator('select[name="days"]').isDisabled(), true);
+  assert.equal(await viewer.page.locator('input[name="import"]').count(), 0);
+  const viewerFix = await sameOriginJson(viewer.page, '/web/action', 'POST', { date, revision: viewerBoard.body.data.revision, kind: 'fix_problems' });
+  assert.equal(viewerFix.status, 403, 'Viewer must not choose trucks.');
+
+  // One press gives every waiting driver a truck, and one undo takes them all back.
+  await owner.reload();
+  await owner.locator('[data-nav-view="board"]').click();
+  const beforeFix = (await sameOriginJson(owner, `/web/board/${date}`)).body;
+  await owner.locator('[data-act="fix"]').click();
+  await owner.locator('.toast button').waitFor();
+  const afterFix = (await sameOriginJson(owner, `/web/board/${date}`)).body;
+  const filled = rows => rows.filter(row => row.truck).length;
+  assert.ok(filled(afterFix.rows) > filled(beforeFix.rows), 'Choosing trucks must fill waiting drivers.');
+  assert.equal(afterFix.data.revision, beforeFix.data.revision + 1, 'It is saved as one change.');
+  await owner.locator('.toast button').click();
+  await owner.waitForFunction(() => document.querySelector('.toast')?.textContent?.startsWith('Undid'));
+  assert.deepEqual((await sameOriginJson(owner, `/web/board/${date}`)).body.rows, beforeFix.rows);
+  await owner.locator('#tb-qr-sync').click();
+
   const noAdmin = await sameOriginJson(viewer.page, '/web/admin', 'POST', { name: 'Nope', role: 'dispatcher' });
   assert.equal(noAdmin.status, 403, 'Viewer must not issue account codes.');
 
@@ -427,7 +450,7 @@ try {
   assert.equal((await sameOriginJson(dispatch.page, '/web/admin')).status, 403);
   assert.equal((await sameOriginJson(viewer.page, '/web/admin')).status, 403);
 
-  await teamAdmin.page.getByRole('button', { name: 'Team admin', exact: true }).click();
+  await teamAdmin.page.locator('#tb-qr-sync').click();
   await teamAdmin.page.locator('.ys-web-account').filter({ hasText: 'CI Manager' }).waitFor();
   assert.equal(await teamAdmin.page.locator('.ys-web-account').count(), 1);
   assert.deepEqual(await teamAdmin.page.locator('#web-add-account select[name="role"] option').evaluateAll(nodes => nodes.map(node => node.value)), ['dispatcher']);
@@ -497,7 +520,7 @@ try {
   }
 
   await owner.locator('#web-team-close').click();
-  await owner.getByRole('button', { name: 'Team admin', exact: true }).click();
+  await owner.locator('#tb-qr-sync').click();
   const auditBeforeClear = await sameOriginJson(owner, '/web/audit');
   assert.ok(auditBeforeClear.body.length > 2, 'Fixture should have audit history to select from.');
   const boardBeforeClear = await sameOriginJson(owner, `/web/board/${date}`);
@@ -540,7 +563,7 @@ try {
   assert.deepEqual((await sameOriginJson(teamAdmin.page, '/web/audit')).body, afterSelectedDelete.body);
   const persistedAfterDelete = JSON.parse(await readFile(storePath, 'utf8'));
   assert.ok(persistedAfterDelete.audit.some(entry => entry.id === privateEntryId));
-  await owner.getByRole('button', { name: 'Team admin', exact: true }).click();
+  await owner.locator('#tb-qr-sync').click();
   for (const context of [ownerContext, dispatchContext, secondDeviceContext, viewerContext, teamAdminContext]) {
     const state = await context.storageState();
     const persistent = JSON.stringify(state.origins ?? []);
@@ -600,8 +623,7 @@ try {
   owner.once('dialog', dialog => dialog.accept());
   await owner.locator(`.ys-web-account [data-disable-recovery="${viewerId}"]`).click();
   await owner.waitForFunction(id => {
-    const row = document.querySelector(`[data-rotate="${id}"]`)?.closest('.ys-web-account');
-    return row?.textContent?.includes('Recovery code disabled');
+    return document.querySelector(`[data-rotate="${id}"]`) && !document.querySelector(`[data-disable-recovery="${id}"]`);
   }, viewerId);
   const disabledContext = await browser.newContext({ ignoreHTTPSErrors: true, extraHTTPHeaders: { 'x-real-ip': 'recovery-disabled-test' } });
   const disabledPage = await disabledContext.newPage();
@@ -640,7 +662,7 @@ try {
   assert.equal((await sameOriginJson(ownerSecond.page, '/web/session')).body.member, null, 'Owner password recovery must revoke prior owner sessions.');
   const replay = await sameOriginJson(owner, '/web/password', 'POST', { password: 'Fixture-replayed-password', confirm: 'Fixture-replayed-password' });
   assert.equal(replay.status, 401, 'Password-reset challenge must be single-use.');
-  await owner.getByRole('button', { name: 'Team admin', exact: true }).click();
+  await owner.locator('#tb-qr-sync').click();
   await viewerCard.locator('[data-revoke]').waitFor();
   owner.once('dialog', dialog => dialog.accept());
   await owner.locator(`.ys-web-account [data-revoke="${viewerId}"]`).click();
@@ -649,7 +671,7 @@ try {
   const revokedLogin = await sameOriginJson(owner, '/web/login', 'POST', { code: viewerCode, device: 'revoked-code-check' });
   assert.notEqual(revokedLogin.status, 200, 'Revoked code must no longer log in.');
 
-  await recoveredAgain.page.getByRole('button', { name: 'Team', exact: true }).click();
+  await recoveredAgain.page.locator('#tb-qr-sync').click();
   await recoveredAgain.page.locator('#web-logout').click();
   await recoveredAgain.page.locator('#team-web-auth').waitFor({ state: 'visible' });
   const afterLogout = await sameOriginJson(recoveredAgain.page, '/web/session');

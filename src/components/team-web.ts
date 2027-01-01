@@ -10,7 +10,7 @@ let shell: HTMLElement | null = null;
 
 const errText = (error: unknown) => error instanceof Error ? error.message : 'Something went wrong.';
 const roleLabel = (member: WebMember) => ({
-  owner: 'Workspace recovery', team_admin: 'Team Admin', dispatcher: 'Dispatcher', viewer: 'Read-only',
+  owner: 'Workspace recovery', team_admin: 'Team admin', dispatcher: 'Dispatcher', viewer: 'Read-only',
 })[member.role];
 const canManageAccounts = (role: WebMember['role']) => role === 'owner' || role === 'team_admin';
 
@@ -33,14 +33,10 @@ function bindCopy(root: ParentNode): void {
   });
 }
 
-function updateBanner(): void {
-  const banner = document.getElementById('team-status-bar');
-  if (!banner || !session?.member) return;
-  banner.hidden = false;
-  banner.querySelector('span')!.textContent = [session.workspace, session.member.name, roleLabel(session.member)].join(' · ');
-  const button = banner.querySelector('button');
-  if (button) button.textContent = canManageAccounts(session.member.role) ? 'Team admin' : 'Team';
-  banner.dataset.teamStatus = 'good';
+function setOffline(offline: boolean): void {
+  document.documentElement.classList.toggle('ys-offline', offline);
+  const label = document.getElementById('topbar-saved-text');
+  if (label) label.textContent = offline ? 'Not connected' : state.savedLabel;
 }
 
 function showBoard(status: WebSession): void {
@@ -49,7 +45,6 @@ function showBoard(status: WebSession): void {
   document.documentElement.dataset.teamAccess = status.member.role === 'viewer' ? 'readonly' : status.member.role;
   document.getElementById('team-web-auth')?.remove();
   shell.hidden = false;
-  updateBanner();
   void loadBoard(state.date);
   window.clearInterval(pollTimer);
   pollTimer = window.setInterval(() => { void refresh(); }, 12000);
@@ -72,11 +67,9 @@ async function refresh(force = false): Promise<void> {
           status.preferences_revision !== state.snapshot?.preferences_revision)) {
       await loadBoard(state.date);
     }
-    const banner = document.getElementById('team-status-bar');
-    if (banner) banner.dataset.teamStatus = 'good';
+    setOffline(false);
   } catch {
-    const banner = document.getElementById('team-status-bar');
-    if (banner) banner.dataset.teamStatus = 'warning';
+    setOffline(true);
   } finally {
     polling = false;
   }
@@ -202,7 +195,7 @@ export function openBrowserTeam(): void {
   const managesAccounts = canManageAccounts(session.member.role);
   mountOverlay(`<div class="modal-backdrop" data-close-overlay>
     <section class="modal ys-web-admin" role="dialog" aria-modal="true" aria-labelledby="web-team-title">
-      <div class="modal-header"><h2 id="web-team-title">${managesAccounts ? 'Team admin' : 'Team workspace'}</h2>
+      <div class="modal-header"><h2 id="web-team-title">${'Team'}</h2>
       <button class="btn" type="button" id="web-team-close">Close</button></div>
       <div class="modal-body ys-web-form">
         <p>Signed in as <b>${escapeHtml(session.member.name)}</b> · ${roleLabel(session.member)}</p>
@@ -210,10 +203,10 @@ export function openBrowserTeam(): void {
           <h3>Add a teammate</h3>
           <label class="ys-web-field"><span>Full name</span><input class="input" name="name" maxlength="80" required></label>
           <label class="ys-web-field"><span>Access</span><select class="input" name="role"><option value="dispatcher">Dispatcher</option>${owner ? '<option value="viewer">Read-only</option><option value="team_admin">Team Admin</option>' : ''}</select></label>
-          <button type="submit" class="btn btn-primary">Generate access code</button>
+          <button type="submit" class="btn btn-primary">Add and get a code</button>
         </form><div id="web-account-code" class="ys-web-form"></div><div id="web-account-list"></div>` : ''}
         <p class="field-hint" id="web-admin-message" role="status"></p>
-        <details id="web-audit-details"><summary>Recent activity</summary><ol id="web-audit-list" class="ys-web-audit"></ol></details>
+        <details id="web-audit-details"><summary>What changed lately</summary><ol id="web-audit-list" class="ys-web-audit"></ol></details>
         ${owner ? '<button type="button" class="btn btn-danger" id="web-clear-audit" disabled>Delete selected activity (0)</button>' : ''}
         <button type="button" class="btn" id="web-logout">Sign out</button>
       </div>
@@ -239,10 +232,10 @@ export function openBrowserTeam(): void {
         if (list) {
           const members = await webRequest<WebAccountSummary[]>('admin');
           list.innerHTML = '<h3>Team access</h3>' + members.map(({member, has_password, recovery_enabled}) => `
-            <div class="ys-web-account"><span><b>${escapeHtml(member.name)}</b> · ${roleLabel(member)} · ${has_password ? 'Password set' : 'Password setup pending'} · ${recovery_enabled ? 'Recovery code active' : 'Recovery code disabled'}</span>
-              ${member.role === 'owner' ? '' : `<button class="btn btn-sm" type="button" data-rotate="${escapeHtml(member.id)}">${recovery_enabled ? 'Rotate recovery code' : 'Issue recovery code'}</button>`}
-              ${member.role !== 'owner' && recovery_enabled ? `<button class="btn btn-sm" type="button" data-disable-recovery="${escapeHtml(member.id)}">Disable recovery</button>` : ''}
-              ${member.role === 'owner' ? '' : `<button class="btn btn-sm" type="button" data-revoke="${escapeHtml(member.id)}">Revoke</button>`}
+            <div class="ys-web-account"><span><b>${escapeHtml(member.name)}</b> · ${roleLabel(member)} ${has_password ? '' : ' · hasn’t signed in yet'}</span>
+              ${member.role === 'owner' ? '' : `<button class="btn btn-sm" type="button" data-rotate="${escapeHtml(member.id)}">${recovery_enabled ? 'New code' : 'Give a code'}</button>`}
+              ${member.role !== 'owner' && recovery_enabled ? `<button class="btn btn-sm" type="button" data-disable-recovery="${escapeHtml(member.id)}">Turn code off</button>` : ''}
+              ${member.role === 'owner' ? '' : `<button class="btn btn-sm" type="button" data-revoke="${escapeHtml(member.id)}">Remove</button>`}
             </div>`).join('');
         }
       } catch (e) { report(e); }

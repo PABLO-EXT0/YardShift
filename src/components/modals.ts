@@ -100,17 +100,17 @@ export function modalHeaderHtml(opts: {
   iconName: IconName;
   tone?: ModalIconTone;
 }): string {
-  const toneClass = opts.tone && opts.tone !== 'sky' ? ` is-${opts.tone}` : '';
+  
   return `
     <div class="modal-header">
       <div class="modal-header-left">
-        <span class="modal-header-icon${toneClass}">${icon(opts.iconName, 17)}</span>
+        
         <div style="min-width:0;">
           <h2 class="modal-title" id="${escapeHtml(opts.id)}">${opts.title}</h2>
           ${opts.subtitle ? `<p class="modal-subtitle">${opts.subtitle}</p>` : ''}
         </div>
       </div>
-      <button type="button" class="btn btn-ghost btn-icon btn-sm" data-close-modal aria-label="Close modal">${icon('x', 16)}</button>
+      <button type="button" class="btn" data-close-modal>Close</button>
     </div>`;
 }
 
@@ -292,11 +292,11 @@ export function openRowComposerModal(options: RowComposerOptions): void {
             </label>
 
             <div style="display:flex;flex-wrap:wrap;gap:16px;align-items:center;">
-              <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;">
+              <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:16px;">
                 <input type="checkbox" name="priority_tour" ${base.priority_tour ? 'checked' : ''} />
                 <span>${escapeHtml(snap.data.settings.priority_tour_label || 'Priority tour')}</span>
               </label>
-              <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;">
+              <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:16px;">
                 <input type="checkbox" name="locked" ${base.locked ? 'checked' : ''} />
                 <span>Lock row</span>
               </label>
@@ -633,12 +633,12 @@ function showReactivationStep(
   const pinnedKeptCount = preview.pinned_kept_count ?? 0;
 
   const summaryPills = [
-    `<span class="badge badge-amber">${onHoldCount} On hold</span>`,
-    `<span class="badge badge-danger">${downCount} Down</span>`,
-    `<span class="badge badge-neutral">${flaggedCount} Geotab</span>`,
-    `<span class="badge badge-mint" data-sum-returning>${items.length} returning to Active</span>`,
+    `<span class="badge badge-amber">${onHoldCount} on hold</span>`,
+    `<span class="badge badge-danger">${downCount} down</span>`,
+    `<span class="badge badge-neutral">${flaggedCount} logbook</span>`,
+    `<span class="badge badge-mint" data-sum-returning>${items.length} ready again</span>`,
     ...(pinnedKeptCount > 0
-      ? [`<span class="badge badge-locked">${icon('lock', 10)} ${pinnedKeptCount} locked kept</span>`]
+      ? [`<span class="badge badge-locked">${icon('lock', 10)} ${pinnedKeptCount} kept off</span>`]
       : []),
     ...(unknownCount > 0
       ? [`<span class="badge badge-neutral">${unknownCount} unknown skipped</span>`]
@@ -665,14 +665,14 @@ function showReactivationStep(
           </div>
           <div class="seg-group" role="radiogroup" aria-label="Action for ${escapeHtml(r.id)}">
             <button type="button" class="seg-btn is-active-mint" data-choice="active" data-unit="${escapeHtml(r.id)}" aria-checked="true" role="radio">
-              Mark Active
+              Ready again
             </button>
             <button type="button" class="seg-btn" data-choice="keep" data-unit="${escapeHtml(r.id)}" aria-checked="false" role="radio">
-              Keep today
+              Still off
             </button>
             <button type="button" class="seg-btn" data-choice="pin" data-unit="${escapeHtml(r.id)}" aria-checked="false" role="radio">
               ${icon('lock', 11)}
-              <span>Lock blocked</span>
+              <span>Keep off</span>
             </button>
           </div>
         </div>`;
@@ -682,8 +682,8 @@ function showReactivationStep(
   modal.innerHTML = `
     ${modalHeaderHtml({
       id: 'issues-modal-title',
-      title: 'Review &amp; confirm reactivations',
-      subtitle: 'These units were previously blocked and do not appear in today&#39;s report.',
+      title: 'Are these trucks ready again?',
+      subtitle: 'They were off the road, and the new list doesn’t mention them.',
       iconName: 'shield',
       tone: 'mint',
     })}
@@ -692,8 +692,8 @@ function showReactivationStep(
       <div class="reactivation-bulk-bar">
         <span class="reactivation-bulk-summary tabular" data-bulk-summary></span>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          <button type="button" class="btn btn-sm" data-bulk-all="active">Mark all Active</button>
-          <button type="button" class="btn btn-sm" data-bulk-all="keep">Keep all today</button>
+          <button type="button" class="btn btn-sm" data-bulk-all="active">All ready again</button>
+          <button type="button" class="btn btn-sm" data-bulk-all="keep">All still off</button>
         </div>
       </div>
       <div class="reactivation-list" role="list">
@@ -733,17 +733,17 @@ function showReactivationStep(
     }
 
     if (returningPill) {
-      returningPill.textContent = `${activeCount} returning to Active`;
+      returningPill.textContent = `${activeCount} ready again`;
     }
     const parts: string[] = [];
-    if (activeCount > 0) parts.push(`${activeCount} Active`);
-    if (keepCount > 0) parts.push(`${keepCount} kept`);
-    if (pinCount > 0) parts.push(`${pinCount} locked`);
-    const summaryText = parts.length > 0 ? parts.join(' · ') : '0 changes';
+    if (activeCount > 0) parts.push(`${activeCount} ready again`);
+    if (keepCount > 0) parts.push(`${keepCount} still off`);
+    if (pinCount > 0) parts.push(`${pinCount} kept off`);
+    const summaryText = parts.length > 0 ? parts.join(', ') : '0 changes';
     if (bulkSummary) {
-      bulkSummary.textContent = `${items.length} unit${items.length === 1 ? '' : 's'} to review · ${summaryText}`;
+      bulkSummary.textContent = summaryText;
     }
-    applyBtn.textContent = `Apply (${summaryText})`;
+    applyBtn.textContent = 'Save';
   };
 
   modal.querySelectorAll<HTMLButtonElement>('.seg-btn').forEach((btn) => {
@@ -790,15 +790,15 @@ export function openImportIssuesModal(initialText = ''): void {
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="issues-modal-title">
         ${modalHeaderHtml({
           id: 'issues-modal-title',
-          title: 'Import issue report',
-          subtitle: 'Supports <strong>Out of assignment</strong>, <strong>Geotab issues</strong>, and <strong>Down Trucks</strong>.',
+          title: 'Paste issue list',
+          subtitle: 'Copy the shop list and paste it here. YardShift updates the trucks.',
           iconName: 'upload',
           tone: 'amber',
         })}
         <form id="import-issues-form">
           <div class="modal-body" style="gap:12px;">
             <div class="issues-paste-bar">
-              <span class="field-label">Report text</span>
+              <span class="field-label">Shop list</span>
               <button type="button" class="btn btn-sm" id="btn-paste-issues-clipboard">
                 ${icon('paste', 14)}
                 <span>Paste from clipboard</span>
@@ -827,7 +827,7 @@ export function openImportIssuesModal(initialText = ''): void {
           </div>
           <div class="modal-footer">
             <button type="button" class="btn btn-ghost" data-close-modal>Cancel</button>
-            <button type="submit" class="btn btn-primary">${icon('upload', 14)} Review &amp; import</button>
+            <button type="submit" class="btn btn-primary">Use this list</button>
           </div>
         </form>
       </div>
@@ -855,8 +855,7 @@ export function openImportIssuesModal(initialText = ''): void {
 
     root.querySelector('#btn-paste-issues-clipboard')?.addEventListener('click', async () => {
       try {
-        const clip = await navigator.clipboard.readText();
-        textarea.value = clip;
+        textarea.value = await navigator.clipboard.readText();
         updateDetection();
         textarea.focus();
       } catch {
@@ -943,17 +942,17 @@ export function openTruckModal(existing?: Truck): void {
               </label>
             </div>
             <div style="display:flex;gap:16px;flex-wrap:wrap;">
-              <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;">
+              <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:16px;">
                 <input type="checkbox" name="is_sleeper" ${t.is_sleeper ? 'checked' : ''} />
                 <span>Sleeper cab</span>
               </label>
-              <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;">
+              <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:16px;">
                 <input type="checkbox" name="flagged" ${t.flagged ? 'checked' : ''} />
                 <span>Flagged (${escapeHtml(state.snapshot?.data.settings.issue_flag_label || 'Issue')})</span>
               </label>
             </div>
             <label class="field" style="gap:4px;">
-              <span style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;">
+              <span style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:16px;">
                 <input type="checkbox" name="pinned_status" ${t.pinned_status ? 'checked' : ''} />
                 <span>Keep status locked during issue imports</span>
               </span>
@@ -1017,16 +1016,16 @@ export function openBulkPasteTrucksModal(): void {
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="bulk-trucks-title">
         ${modalHeaderHtml({
           id: 'bulk-trucks-title',
-          title: 'Paste fleet trucks',
-          subtitle: 'Add or update multiple fleet units in one step.',
+          title: 'Paste trucks',
+          subtitle: 'One truck on each line: number, make, and the word sleeper if it has a bed.',
           iconName: 'paste',
         })}
         <form id="bulk-trucks-form">
           <div class="modal-body">
             <label class="field">
-              <span class="field-label">One truck per line (ID, optional Make, optional sleeper)</span>
-              <textarea class="textarea" name="text" rows="8" placeholder="TRK-101, Kenworth&#10;TRK-102, Freightliner&#10;PRI-201, Volvo, sleeper"></textarea>
-              <span class="field-hint">Accepts comma or tab-separated values. Existing IDs are updated cleanly.</span>
+              
+              <textarea class="textarea" name="text" rows="8" placeholder="125, Kenworth&#10;126, Freightliner&#10;209, Volvo, sleeper"></textarea>
+              <span class="field-hint">A truck that is already there gets updated.</span>
             </label>
           </div>
           <div class="modal-footer">
@@ -1099,20 +1098,20 @@ export function openConfirmExceptionModal(options: {
         ${modalHeaderHtml({
           id: 'exc-modal-title',
           title: escapeHtml(options.title ?? 'Confirm dispatch exception'),
-          subtitle: 'Records an exception stamp on this row until it changes.',
+          
           iconName: 'alert',
           tone: 'amber',
         })}
         <div class="modal-body">
           <div style="display:flex;gap:12px;align-items:flex-start;">
-            <span style="color:var(--amber-warn);margin-top:2px;">${icon('alert', 18)}</span>
-            <p style="margin:0;color:var(--text-secondary);font-size:13px;">${escapeHtml(options.message)}</p>
+            
+            <p style="margin:0;color:var(--text-secondary);font-size:16px;">${escapeHtml(options.message)}</p>
           </div>
-          <p class="field-hint" style="margin:0;">Confirming records an exception stamp on this row until it changes.</p>
+          
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-ghost" data-close-modal>Cancel</button>
-          <button type="button" class="btn btn-primary" id="btn-confirm-exc">${icon('check', 14)} Confirm exception</button>
+          <button type="button" class="btn btn-primary" id="btn-confirm-exc">Use it anyway</button>
         </div>
       </div>
     </div>
@@ -1138,14 +1137,14 @@ export function openCalendarPopover(anchor: HTMLElement): void {
   const rect = anchor.getBoundingClientRect();
   const days = getCalendarWindow(state.date, 14);
   const top = Math.min(window.innerHeight - 210, rect.bottom + 8);
-  const left = Math.max(12, Math.min(window.innerWidth - 292, rect.left));
+  const left = Math.max(12, Math.min(window.innerWidth - 364, rect.left));
 
   const html = `
     <div style="position:fixed;inset:0;z-index:390;" data-close-cal></div>
-    <div class="menu-popover" style="top:${top}px;left:${left}px;width:280px;padding:12px;" role="dialog" aria-label="Choose schedule date">
+    <div class="menu-popover" style="top:${top}px;left:${left}px;width:352px;padding:14px;" role="dialog" aria-label="Choose schedule date">
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
         <button type="button" class="btn btn-ghost btn-icon btn-sm" data-shift="-7" aria-label="Previous week">${icon('chevronLeft', 14)}</button>
-        <span style="font-size:13px;font-weight:600;">14-day picker</span>
+        <span style="font-size:16px;font-weight:600;">Choose a day</span>
         <button type="button" class="btn btn-ghost btn-icon btn-sm" data-shift="7" aria-label="Next week">${icon('chevronRight', 14)}</button>
       </div>
       <div class="calendar-grid">
@@ -1159,8 +1158,8 @@ export function openCalendarPopover(anchor: HTMLElement): void {
             title="${d.iso}${d.isToday ? ' (Today)' : ''}"
             style="${d.isToday && d.iso !== state.date ? 'box-shadow:inset 0 0 0 1px var(--accent);color:var(--text-primary);' : ''}"
           >
-            <div style="font-size:9px;line-height:1;opacity:.75;">${d.dayLabel}</div>
-            <div style="font-size:12px;line-height:1.2;">${d.dateNum}</div>
+            <div style="font-size:16px;line-height:1;opacity:.75;">${d.dayLabel}</div>
+            <div style="font-size:16px;line-height:1.2;">${d.dateNum}</div>
           </button>`
           )
           .join('')}
@@ -1210,8 +1209,8 @@ export function openQuickReplaceMenu(x: number, y: number, rowIndex: number): vo
     <div style="position:fixed;inset:0;z-index:390;" data-close-menu></div>
     <div class="menu-popover" style="top:${top}px;left:${left}px;width:${menuW}px;" role="menu">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px 6px;border-bottom:1px solid rgba(125,211,252,0.1);margin-bottom:4px;">
-        <span style="font-size:11.5px;font-weight:700;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(row.name || `Row ${rowIndex + 1}`)}</span>
-        ${row.truck ? `<span class="mono" style="font-size:10.5px;font-weight:600;color:var(--accent);flex-shrink:0;">${escapeHtml(row.truck)}</span>` : `<span style="font-size:10.5px;color:var(--text-muted);flex-shrink:0;">Unassigned</span>`}
+        <span style="font-size:16px;font-weight:700;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(row.name || `Row ${rowIndex + 1}`)}</span>
+        ${row.truck ? `<span class="mono" style="font-size:16px;font-weight:600;color:var(--accent);flex-shrink:0;">${escapeHtml(row.truck)}</span>` : `<span style="font-size:16px;color:var(--text-muted);flex-shrink:0;">Unassigned</span>`}
       </div>
       <button type="button" class="menu-item" role="menuitem" data-act="edit">${icon('edit', 14)} Edit row</button>
       <button type="button" class="menu-item" role="menuitem" data-act="force-assign">${icon('truck', 14)} Pick / force-assign truck</button>
@@ -1238,13 +1237,13 @@ export function openQuickReplaceMenu(x: number, y: number, rowIndex: number): vo
       ${
         ranked.length > 0
           ? `<div class="menu-sep"></div>
-             <div style="padding:4px 10px;font-size:11px;color:var(--text-muted);">Quick replace</div>
+             <div style="padding:4px 10px;font-size:16px;color:var(--text-muted);">Quick replace</div>
              ${ranked
                .map(
                  (item) =>
                    `<button type="button" class="menu-item" role="menuitem" data-replace="${escapeHtml(item.id)}">
                      <span class="mono" style="color:var(--accent);font-weight:600;">${escapeHtml(item.id)}</span>
-                     <span style="margin-left:auto;font-size:11px;color:var(--text-muted);">${escapeHtml(item.truck.is_sleeper ? 'Sleeper' : 'Day')}</span>
+                     <span style="margin-left:auto;font-size:16px;color:var(--text-muted);">${escapeHtml(item.truck.is_sleeper ? 'Sleeper' : 'Day')}</span>
                    </button>`
                )
                .join('')}`
@@ -1333,7 +1332,7 @@ export function openQrSyncModal(): void {
           tone: 'mint',
         })}
         <div class="modal-body" id="qr-modal-body" style="gap:14px;">
-          <div class="sync-status-summary" style="display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:var(--r-control);background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.22);font-size:12.5px;color:var(--text-primary);">
+          <div class="sync-status-summary" style="display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:var(--r-control);background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.22);font-size:16px;color:var(--text-primary);">
             <span class="dot" style="background:var(--mint);width:8px;height:8px;border-radius:999px;flex-shrink:0;"></span>
             <span>Automatic sync active — edits sync automatically between paired devices</span>
           </div>
@@ -1440,8 +1439,8 @@ export function openQrSyncModal(): void {
           (peer) => `
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:var(--r-control);background:rgba(10,16,25,0.58);border:1px solid rgba(125,211,252,0.12);">
           <div style="min-width:0;">
-            <div style="font-size:13px;font-weight:600;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(peer.name || peer.device_id)}</div>
-            <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">Last synced ${escapeHtml(formatRelativeTime(peer.last_synced_at))}</div>
+            <div style="font-size:16px;font-weight:600;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(peer.name || peer.device_id)}</div>
+            <div style="font-size:16px;color:var(--text-muted);margin-top:2px;">Last synced ${escapeHtml(formatRelativeTime(peer.last_synced_at))}</div>
           </div>
           <button type="button" class="btn btn-ghost btn-sm" data-unpair-peer="${escapeHtml(peer.device_id)}">Remove</button>
         </div>`
@@ -1472,7 +1471,7 @@ export function openQrSyncModal(): void {
         <div style="display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center;padding:8px 0;">
           <div class="qr-box">${renderQrSvg(payload)}</div>
           <p class="field-hint" style="margin:0;">Scan this QR code from YardShift on your other device.</p>
-          <p class="field-hint mono" style="margin:0;font-size:11px;">Confirm code: <strong>${escapeHtml(offer.confirm_code_6digit)}</strong></p>
+          <p class="field-hint mono" style="margin:0;font-size:16px;">Confirm code: <strong>${escapeHtml(offer.confirm_code_6digit)}</strong></p>
         </div>
       `;
       const prevCount = state.syncStatus?.peers.length ?? 0;
@@ -1587,10 +1586,10 @@ export function openCopyFallbackModal(title: string, text: string, reason: strin
         })}
         <div class="modal-body">
           <div style="display:flex;gap:12px;align-items:flex-start;">
-            <span style="color:var(--amber-warn);margin-top:2px;">${icon('alert', 18)}</span>
-            <p style="margin:0;color:var(--text-secondary);font-size:13px;">Could not copy to the clipboard: ${escapeHtml(reason)}. Select the text below and copy it manually.</p>
+            
+            <p style="margin:0;color:var(--text-secondary);font-size:16px;">Could not copy to the clipboard: ${escapeHtml(reason)}. Select the text below and copy it manually.</p>
           </div>
-          <textarea class="input" id="copy-fb-text" readonly rows="8" style="width:100%;height:auto;font-family:var(--font-mono);font-size:12px;padding:10px;resize:vertical;">${escapeHtml(text)}</textarea>
+          <textarea class="input" id="copy-fb-text" readonly rows="8" style="width:100%;height:auto;font-family:var(--font-mono);font-size:16px;padding:10px;resize:vertical;">${escapeHtml(text)}</textarea>
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-ghost" data-close-modal>Close</button>
@@ -1950,7 +1949,7 @@ export function openForceAssignAssetModal(rowIndex: number): void {
       bodyEl.innerHTML = `
         <div class="force-override-card">
           <div class="force-override-banner">
-            <span class="badge ${pillClass}" style="display:inline-flex;align-items:center;gap:6px;padding:4px 10px;font-size:12px;">
+            <span class="badge ${pillClass}" style="display:inline-flex;align-items:center;gap:6px;padding:4px 10px;font-size:16px;">
               ${icon('alert', 13)}
               <span>${escapeHtml(reasonTitle)}</span>
             </span>
@@ -1959,40 +1958,40 @@ export function openForceAssignAssetModal(rowIndex: number): void {
             <h3 style="margin:0 0 6px;font-size:18px;font-weight:700;color:var(--text-primary);line-height:1.3;letter-spacing:-0.015em;">
               Force-assign <span class="mono" style="color:var(--accent);">${escapeHtml(truck.id)}</span> to ${escapeHtml(modalTitleDriver)}?
             </h3>
-            <p style="margin:0;font-size:13px;line-height:1.55;color:var(--text-secondary);">
+            <p style="margin:0;font-size:16px;line-height:1.55;color:var(--text-secondary);">
               ${escapeHtml(reasonDetail)}
             </p>
           </div>
           <div class="force-override-detail">
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;">
               <div>
-                <div style="font-size:10.5px;font-weight:600;letter-spacing:0.05em;text-transform:uppercase;color:var(--text-muted);margin-bottom:3px;">Unit</div>
+                <div style="font-size:16px;font-weight:600;letter-spacing:0.05em;text-transform:uppercase;color:var(--text-muted);margin-bottom:3px;">Unit</div>
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                  <span class="mono" style="font-size:13.5px;font-weight:700;color:var(--text-primary);">${escapeHtml(truck.id)}</span>
+                  <span class="mono" style="font-size:16px;font-weight:700;color:var(--text-primary);">${escapeHtml(truck.id)}</span>
                   ${statusBadgeHtml}
                 </div>
               </div>
               <div>
-                <div style="font-size:10.5px;font-weight:600;letter-spacing:0.05em;text-transform:uppercase;color:var(--text-muted);margin-bottom:3px;">Make</div>
-                <div style="font-size:13px;font-weight:500;color:var(--text-primary);">${escapeHtml(truck.make || 'Unit')}</div>
+                <div style="font-size:16px;font-weight:600;letter-spacing:0.05em;text-transform:uppercase;color:var(--text-muted);margin-bottom:3px;">Make</div>
+                <div style="font-size:16px;font-weight:500;color:var(--text-primary);">${escapeHtml(truck.make || 'Unit')}</div>
               </div>
               <div>
-                <div style="font-size:10.5px;font-weight:600;letter-spacing:0.05em;text-transform:uppercase;color:var(--text-muted);margin-bottom:3px;">Cab</div>
-                <div style="font-size:13px;font-weight:500;color:var(--text-primary);">${escapeHtml(cabLabel)}</div>
+                <div style="font-size:16px;font-weight:600;letter-spacing:0.05em;text-transform:uppercase;color:var(--text-muted);margin-bottom:3px;">Cab</div>
+                <div style="font-size:16px;font-weight:500;color:var(--text-primary);">${escapeHtml(cabLabel)}</div>
               </div>
               <div>
-                <div style="font-size:10.5px;font-weight:600;letter-spacing:0.05em;text-transform:uppercase;color:var(--text-muted);margin-bottom:3px;">Status</div>
-                <div style="font-size:13px;font-weight:500;color:var(--text-primary);">${escapeHtml(statusLabel)}</div>
+                <div style="font-size:16px;font-weight:600;letter-spacing:0.05em;text-transform:uppercase;color:var(--text-muted);margin-bottom:3px;">Status</div>
+                <div style="font-size:16px;font-weight:500;color:var(--text-primary);">${escapeHtml(statusLabel)}</div>
               </div>
             </div>
             ${
               assignedText
-                ? `<div style="margin-top:10px;padding-top:9px;border-top:1px solid rgba(125,211,252,0.1);font-size:12px;color:var(--text-secondary);display:flex;align-items:center;gap:6px;">${icon('alert', 12)}<span>${escapeHtml(assignedText)}</span></div>`
+                ? `<div style="margin-top:10px;padding-top:9px;border-top:1px solid rgba(125,211,252,0.1);font-size:16px;color:var(--text-secondary);display:flex;align-items:center;gap:6px;">${icon('alert', 12)}<span>${escapeHtml(assignedText)}</span></div>`
                 : ''
             }
             ${
               noteText
-                ? `<div style="margin-top:${assignedText ? '6px' : '10px'};${assignedText ? '' : 'padding-top:9px;border-top:1px solid rgba(125,211,252,0.1);'}font-size:12px;color:var(--text-muted);">Note: ${escapeHtml(noteText)}</div>`
+                ? `<div style="margin-top:${assignedText ? '6px' : '10px'};${assignedText ? '' : 'padding-top:9px;border-top:1px solid rgba(125,211,252,0.1);'}font-size:16px;color:var(--text-muted);">Note: ${escapeHtml(noteText)}</div>`
                 : ''
             }
           </div>
