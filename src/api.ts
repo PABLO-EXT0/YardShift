@@ -769,6 +769,12 @@ export async function reorderAssignmentRow(input: {
   return buildResult(input.date, 'Row moved');
 }
 
+/** Gives every driver who needs one a truck, as one change. */
+export async function fixTrucks(date: string): Promise<MutationResult> {
+  if (isTeamWeb()) return webAction('fix_problems', date, {});
+  return autoAssign({ date, fill_empty_only: true });
+}
+
 export async function swapOrReplace(input: SwapOrReplaceInput): Promise<MutationResult> {
   if (isTeamWeb()) return webAction('swap_or_replace', input.date, input);
   if (isTauriRuntime()) {

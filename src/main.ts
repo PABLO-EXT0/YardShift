@@ -4,16 +4,17 @@ import './styles/app.css';
 import { isTauriRuntime } from './api';
 import { isTeamWeb } from './team-web-api';
 import { bootTeamWeb, openBrowserTeam } from './components/team-web';
-import { openCopyFallbackModal, openQrSyncModal, openRowComposerModal } from './components/modals';
-import { icon } from './icons';
+import { openCalendarPopover, openCopyFallbackModal, openQrSyncModal } from './components/modals';
 import { hasTeamWorkspace, openTeamSyncModal, refreshTeamStatus } from './components/team';
+import { icon } from './icons';
+import { driverForm } from './views/forms';
 import {
   addDaysIso,
+  parseIsoDate,
   changeDate,
   dismissToast,
   doCopyTrucks,
   doLoadSyncStatus,
-  doReorderRow,
   doUndo,
   escapeHtml,
   loadBoard,
@@ -55,16 +56,9 @@ const toastStackEl = document.getElementById('toast-stack') as HTMLElement;
 
 syncReducedMotionClass();
 
-// Lightweight no-op shim so zero <canvas> overlays are mounted in the DOM.
-const fxNoop = {
-  setReducedMotion: (_reduced: boolean) => {},
-  setDragPill: (_pill: unknown) => {},
-  setEdgeScrollBadge: (_dir: unknown, _rect?: unknown) => {},
-  spawnSparks: (_x: number, _y: number, _count?: number) => {},
-};
-
 setMotionPrefListener((reduced) => {
-  syncBoardReducedMotion(reduced);
+  syncBoardReducedMotion();
+  void reduced;
 });
 
 let lastView: ViewId = state.view;
@@ -105,7 +99,8 @@ function formatCockpitClock(tz = 'America/Chicago'): string {
     hour12: false,
   }).format(now);
   const localTime = localRaw.replace(/^24:/, '00:');
-  return `${hubLabel} ${hubTime} -> Local ${localTime}`;
+  void hubLabel; void localTime;
+  return `${hubTime} ${(tz.split('/')[1] ?? 'yard').replace('_', ' ')}`;
 }
 
 function updateTopbarClock(): void {
@@ -123,7 +118,7 @@ function updateTopbarStatusInPlace(): void {
   const savedText = document.getElementById('topbar-saved-text');
   const savedDot = document.getElementById('topbar-saved-dot') as HTMLElement | null;
   if (savedText) {
-    savedText.textContent = inTauri ? state.savedLabel : 'Preview';
+    savedText.textContent = state.savedLabel;
   }
   if (savedDot) {
     savedDot.style.background = !inTauri
@@ -158,9 +153,7 @@ function renderTopbar(): void {
   lastTopbarKey = key;
   const today = todayIso();
   const tomorrow = addDaysIso(today, 1);
-  const inTauri = isTauriRuntime() || isTeamWeb();
   const clockLabel = formatCockpitClock(tz);
-  const hasPeers = (state.syncStatus?.peers.length ?? 0) > 0;
 
   const navItems: Array<{ id: ViewId; label: string; ic: 'board' | 'truck' | 'rules' }> = [
     { id: 'board', label: 'Assignments', ic: 'board' },
@@ -168,108 +161,13 @@ function renderTopbar(): void {
     { id: 'rules', label: 'Rules', ic: 'rules' },
   ];
 
+  const d = parseIsoDate(state.date).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
   topbarEl.innerHTML = `
-    <div class="topbar-left">
-      <div class="brand">
-        <span class="brand-mark brand-mark--aurora" aria-hidden="true">${icon('logo', 18)}</span>
-        <span class="brand-wordmark">YardShift</span>
-      </div>
-
-      <span class="topbar-clock ys-hide-mobile" id="topbar-clock" title="Hub time synced with local clock (${escapeHtml(tz)})">
-        <span class="topbar-clock-dot" aria-hidden="true"></span>
-        <span id="topbar-clock-text" class="tabular mono">${escapeHtml(clockLabel)}</span>
-      </span>
-    </div>
-
-    <nav class="nav-tabs" aria-label="Main views">
-      ${navItems
-        .map(
-          (n) => `
-        <button
-          type="button"
-          class="nav-tab${state.view === n.id ? ' is-active' : ''}"
-          data-nav-view="${n.id}"
-          aria-current="${state.view === n.id ? 'page' : 'false'}"
-        >
-          ${icon(n.ic, 15)}
-          <span>${n.label}</span>
-        </button>`
-        )
-        .join('')}
-    </nav>
-
-    <div class="topbar-actions">
-      <div class="date-stepper ys-hide-mobile" role="group" aria-label="Date navigation">
-        <button type="button" class="btn btn-ghost btn-icon btn-sm" id="tb-prev-day" aria-label="Previous day">${icon('chevronLeft', 14)}</button>
-        <button type="button" class="btn btn-sm${state.date === today ? ' btn-primary' : ' btn-ghost'}" id="tb-today">Today</button>
-        <button type="button" class="btn btn-sm${state.date === tomorrow ? ' btn-primary' : ' btn-ghost'}" id="tb-tomorrow">Tomorrow</button>
-        <button type="button" class="btn btn-ghost btn-icon btn-sm" id="tb-next-day" aria-label="Next day">${icon('chevronRight', 14)}</button>
-      </div>
-
-      <button type="button" class="btn btn-ghost btn-icon btn-sm" id="tb-qr-sync" title="Paired devices &amp; automatic sync" aria-label="Paired devices and automatic sync" style="position:relative;">
-        ${icon('phone', 15)}
-        <span class="topbar-sync-dot" id="topbar-sync-dot"${hasPeers ? '' : ' hidden'}></span>
-      </button>
-
-      <span class="preview-badge" title="${isTeamWeb() ? 'Shared workspace' : inTauri ? 'Saved locally' : 'Browser preview mode'}">
-        <span class="dot" id="topbar-saved-dot" style="background:${inTauri ? 'var(--mint)' : 'var(--amber-warn)'};"></span>
-        <span id="topbar-saved-text">${escapeHtml(inTauri ? state.savedLabel : 'Preview')}</span>
-      </span>
-
-      <span class="badge badge-neutral mono ys-hide-mobile topbar-version">v${escapeHtml(state.appVersion)}</span>
-    </div>
-    <style>
-      .topbar-left {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        flex-shrink: 0;
-      }
-      .brand-mark--aurora {
-        width: 28px;
-        height: 28px;
-        border-radius: 8px;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        background: linear-gradient(135deg, #10b981 0%, #38bdf8 100%);
-        color: #041016;
-        box-shadow:
-          0 0 0 1px rgba(125, 211, 252, 0.35),
-          0 6px 18px -6px rgba(16, 185, 129, 0.55);
-        filter: none;
-        flex-shrink: 0;
-      }
-      .brand-wordmark {
-        text-decoration: none;
-        letter-spacing: -0.02em;
-      }
-      .topbar-clock-dot {
-        width: 6px;
-        height: 6px;
-        border-radius: 999px;
-        background: linear-gradient(135deg, #34d399, #38bdf8);
-        box-shadow: 0 0 8px rgba(52, 211, 153, 0.65);
-        flex-shrink: 0;
-      }
-      .date-stepper {
-        display: inline-flex;
-        align-items: center;
-        gap: 2px;
-        padding: 2px;
-        border-radius: 999px;
-        background: rgba(10, 16, 25, 0.62);
-        border: 1px solid rgba(148, 163, 184, 0.14);
-      }
-      .topbar-version {
-        font-size: 11px;
-        text-decoration: none;
-      }
-      @media (max-width: 980px) {
-        .ys-hide-mobile { display: none !important; }
-      }
-    </style>
-  `;
+    <div class="tl"><span class="mark">${icon('logo', 20)}</span><b>YardShift</b><span class="clock" id="topbar-clock-text">${escapeHtml(clockLabel)}</span></div>
+    <nav class="nav-tabs" aria-label="Main views">${navItems.map((n) => `<button type="button" data-nav-view="${n.id}" aria-current="${state.view === n.id ? 'page' : 'false'}">${icon(n.ic, 19)}<span>${n.label}</span></button>`).join('')}</nav>
+    <div class="tr"><div class="dates" role="group" aria-label="Day"><button type="button" id="tb-prev-day" aria-label="Day before">${icon('chevronLeft', 18)}</button><button type="button" id="tb-today" aria-pressed="${state.date === today}">Today</button><button type="button" id="tb-tomorrow" aria-pressed="${state.date === tomorrow}">Tomorrow</button><button type="button" id="tb-cal" aria-haspopup="dialog">${icon('calendar', 18)}<span>${d}</span></button><button type="button" id="tb-next-day" aria-label="Day after">${icon('chevronRight', 18)}</button></div>
+    <button type="button" class="me" id="tb-qr-sync"><b>Team</b><small id="topbar-saved-text">${escapeHtml(state.savedLabel)}</small></button></div>`;
+  topbarEl.querySelector('#tb-cal')?.addEventListener('click', (e) => openCalendarPopover(e.currentTarget as HTMLElement));
 
   ensureTopbarClockTicker();
 
@@ -296,7 +194,7 @@ function renderTopbar(): void {
 
 function renderBottomNav(): void {
   const items: Array<{ id: ViewId; label: string; ic: 'board' | 'truck' | 'rules' }> = [
-    { id: 'board', label: 'Board', ic: 'board' },
+    { id: 'board', label: 'Assignments', ic: 'board' },
     { id: 'fleet', label: 'Fleet', ic: 'truck' },
     { id: 'rules', label: 'Rules', ic: 'rules' },
   ];
@@ -325,22 +223,7 @@ function renderBottomNav(): void {
 }
 
 function renderToasts(): void {
-  toastStackEl.innerHTML = state.toasts
-    .map(
-      (t) => `
-    <div class="toast${t.variant === 'accent' ? ' is-accent' : t.variant === 'danger' ? ' is-danger' : ''}" role="status">
-      <span>${escapeHtml(t.message)}</span>
-      ${
-        t.actionLabel
-          ? `<button type="button" class="btn btn-sm" data-toast-action="${t.id}" style="height:26px;padding:0 8px;margin-left:4px;">${escapeHtml(t.actionLabel)}</button>`
-          : ''
-      }
-      <button type="button" class="btn btn-ghost btn-icon btn-sm" data-toast-close="${t.id}" aria-label="Dismiss notification" style="width:24px;height:24px;">
-        ${icon('x', 13)}
-      </button>
-    </div>`
-    )
-    .join('');
+  toastStackEl.innerHTML = state.toasts.map((t) => `<div class="toast${t.variant === 'danger' ? ' bad' : ''}"><span>${escapeHtml(t.message)}</span>${t.actionLabel ? `<button type="button" data-toast-action="${t.id}">${escapeHtml(t.actionLabel)}</button>` : ''}</div>`).join('');
 
   toastStackEl.querySelectorAll('[data-toast-action]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -378,7 +261,7 @@ function render(): void {
 
   switch (state.view) {
     case 'board':
-      renderBoardView(viewRootEl, fxNoop as never);
+      renderBoardView(viewRootEl);
       break;
     case 'fleet':
       renderFleetView(viewRootEl);
@@ -407,24 +290,6 @@ window.addEventListener('ys:navigate', (e) => {
   if (target) setView(target);
 });
 
-// Alt+Arrow row reordering on the board
-window.addEventListener('keydown', (e) => {
-  if (!e.altKey || e.ctrlKey || e.metaKey) return;
-  if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
-  if (state.view !== 'board' || state.selectedRowIndex === null || !state.snapshot) return;
-  const tag = (e.target as HTMLElement | null)?.tagName ?? '';
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-  const from = state.selectedRowIndex;
-  const to = e.key === 'ArrowUp' ? from - 1 : from + 1;
-  if (to < 0 || to >= state.snapshot.rows.length) return;
-  e.preventDefault();
-  void doReorderRow(from, to).then(() => {
-    document
-      .querySelector<HTMLElement>(`.board-row[data-row-index="${to}"]`)
-      ?.focus({ preventScroll: true });
-  });
-});
-
 // Global keyboard shortcuts
 window.addEventListener('keydown', (e) => {
   const mod = e.ctrlKey || e.metaKey;
@@ -446,7 +311,7 @@ window.addEventListener('keydown', (e) => {
   } else if (key === 'n' && !e.shiftKey) {
     if (state.snapshot && document.documentElement.dataset.teamAccess !== 'readonly') {
       e.preventDefault();
-      openRowComposerModal({ mode: 'add', insertAfterIndex: state.selectedRowIndex });
+      driverForm(null);
     }
   } else if (key === 'z' && !e.shiftKey && !inTextField) {
     e.preventDefault();
@@ -459,7 +324,6 @@ window.addEventListener('keydown', (e) => {
 
 // Initial load
 window.addEventListener('yardshift:open-team', openTeamSyncModal);
-document.getElementById('team-status-open')?.addEventListener('click', isTeamWeb() ? openBrowserTeam : openTeamSyncModal);
 render();
 if (isTeamWeb()) {
   document.documentElement.classList.add('ys-team-web');

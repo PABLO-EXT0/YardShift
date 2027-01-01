@@ -16,7 +16,7 @@ function todayIso(): string {
 function renderRows(query: string, rangeChoice: RangeChoice, start: string, end: string): string {
   const data = state.snapshot?.data;
   if (!data || !query.trim()) {
-    return '<tr><td colspan="4" style="text-align:center;color:var(--text-muted);padding:24px;">Enter a truck number to see its saved assignment history.</td></tr>';
+    return '<tr><td colspan="4" style="text-align:center;color:var(--text-muted);padding:24px;">Type a truck number to see who drove it.</td></tr>';
   }
   const today = todayIso();
   const range = rangeChoice === 'custom'
@@ -44,9 +44,9 @@ export function renderTruckHistoryView(container: HTMLElement, onBack: () => voi
       <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:16px;">
         <div>
           <h1 style="margin:0;font-size:24px;font-weight:700;letter-spacing:-0.02em;">Truck history</h1>
-          <p style="margin:4px 0 0;font-size:13px;color:var(--text-muted);">Search saved assignments by truck. Solo 2 / priority tours count across both days.</p>
+          <p style="margin:4px 0 0;font-size:16px;color:var(--text-muted);">See who drove a truck, and when.</p>
         </div>
-        <button type="button" class="btn" data-history-back>Back to fleet</button>
+        <button type="button" class="btn" data-history-back>Back to Fleet</button>
       </div>
       <div class="card" style="display:flex;align-items:end;gap:10px;flex-wrap:wrap;margin-bottom:14px;padding:14px;">
         <label class="field" style="flex:1;min-width:190px;margin:0;">
@@ -74,12 +74,12 @@ export function renderTruckHistoryView(container: HTMLElement, onBack: () => voi
       <section class="panel" aria-label="Truck assignment history">
         <div class="table-wrap">
           <table class="data-table">
-            <thead><tr><th>Date</th><th>Driver</th><th>Route / tour</th><th>Time</th></tr></thead>
+            <thead><tr><th>Date</th><th>Driver</th><th>Route</th><th>Time</th></tr></thead>
             <tbody data-history-results>${renderRows(lastQuery, lastRange, customStart, customEnd)}</tbody>
           </table>
         </div>
       </section>
-      <p style="margin:10px 2px;color:var(--text-muted);font-size:12px;">History only reflects schedule data still retained on this device or shared workspace. Changing retention does not restore already-pruned days.</p>
+      <p style="margin:10px 2px;color:var(--text-muted);font-size:16px;">You choose how long past days are kept in Rules, under Workspace.</p>
     </section>
   `;
 
