@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { layoutProblems } from './layout-check.mjs';
 
 const binary = process.env.YARDSHIFT_WEB_TEST_BINARY;
 const dist = resolve(process.env.YARDSHIFT_WEB_TEST_DIST ?? 'dist');
@@ -716,7 +717,41 @@ try {
     await teammate.close();
   }
 
-  console.log('Browser smoke passed: invite-to-password setup, password login on second device, reusable recovery/reset/session revocation, duplicate-password rejection, disabled recovery, per-IP throttling, scoped team administration, common audit history, owner-only selective deletion, audit secrecy, and logout.');
+  // Nothing may overlap, be cut off or leave the window, whatever its size, with long made-up values.
+  const act = async (kind, extra) => {
+    const current = (await sameOriginJson(owner, `/web/board/${date}`)).body;
+    const result = await sameOriginJson(owner, '/web/action', 'POST', { date, revision: current.data.revision, kind, ...extra });
+    assert.equal(result.status, 200, `${kind} must save the long fixture values.`);
+  };
+  await act('upsert_truck', { truck: { id: 'ABC123456', make: 'Fixture Maker With A Very Long Name', is_sleeper: false, status: 'Down', flagged: true, pinned_status: true, note: 'https://example.invalid/work-orders/000000000000000000000000000000', tags: [], updated_rev: 0 } });
+  await act('add_assignment_row', { row: { name: 'Fictional Bartholomew Featherstonehaugh-Worthington', truck: 'ABC123456', time: '12:00', route: 'FIXTUREROUTEWITHOUTANYSPACES0123456789' } });
+  await owner.reload();
+  await owner.locator('.board .row').first().waitFor();
+  const press = selector => owner.locator(`${selector} >> visible=true`).first().click();
+  const screens = {
+    assignments: () => press('[data-nav-view="board"], [data-bottom-view="board"]'),
+    fleet: () => press('[data-nav-view="fleet"], [data-bottom-view="fleet"]'),
+    'truck window': async () => { await screens.fleet(); await press('.fleet [data-act^="edit:"]'); },
+    'truck history': async () => { await screens.fleet(); await press('[data-act="history"]'); await press('[data-history-back]'); },
+    rules: () => press('[data-nav-view="rules"], [data-bottom-view="rules"]'),
+    'team window': async () => {
+      // The top bar's Team button is hidden on phones, where Rules opens the same window.
+      if (await owner.locator('#tb-qr-sync').isVisible()) await press('#tb-qr-sync');
+      else { await screens.rules(); await press('[data-act="tab:system"]'); await press('[data-act="team"]'); }
+      await owner.locator('.ys-web-account').first().waitFor();
+    },
+  };
+  for (const [width, height] of [[320, 640], [390, 844], [740, 360], [760, 800], [840, 900], [1100, 700], [1328, 880], [1920, 1080], [1280, 400]]) {
+    await owner.setViewportSize({ width, height });
+    for (const [screen, open] of Object.entries(screens)) {
+      await open();
+      await owner.waitForTimeout(300); // let entry animations finish
+      assert.deepEqual(await owner.evaluate(layoutProblems), [], `Layout of ${screen} at ${width}x${height}`);
+      await owner.keyboard.press('Escape');
+    }
+  }
+
+  console.log('Browser smoke passed: invite-to-password setup, password login on second device, reusable recovery/reset/session revocation, duplicate-password rejection, disabled recovery, per-IP throttling, scoped team administration, common audit history, owner-only selective deletion, audit secrecy, logout, and layout at nine window sizes.');
 } finally {
   await browser?.close().catch(() => {});
   if (proxy?.listening) await new Promise(resolvePromise => proxy.close(resolvePromise));
